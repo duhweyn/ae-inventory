@@ -155,3 +155,12 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .toast ul{list-style-position:inside;margin:10px 0;font-weight:500}
 .toast button{color:#7abbf4;font-weight:700;margin-right:18px}
 .field.check{display:flex}
+
+/* live camera behind the scan frame */
+#camera,#camera video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#camera canvas{display:none}
+.scanner .frame,.scanner .frame~*{z-index:1;text-shadow:0 1px 3px #000}
+.scanner .close{z-index:1}
+.scanner .close{background:#26323899;border-radius:0 0 12px 0}
+.scan-text,.scanner .manual{background:#263238b3;padding:8px 0}
+.scanner .manual{bottom:0;padding-bottom:max(15px,env(safe-area-inset-bottom))}

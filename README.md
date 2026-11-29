@@ -3,7 +3,12 @@
 HTML, CSS and JavaScript rebuild of the Figma screens. No build step.
 
 **This is a front end only.** Data lives in the browser's memory and resets on reload.
-It does not sign users in securely, scan barcodes with the camera, or send email yet.
+It does not sign users in securely or send email yet.
+
+## Barcode scanning
+The scan screen uses the camera and [Quagga2](https://github.com/ericblade/quagga2) 1.13.0
+to read EAN and UPC barcodes (not QR codes). It needs the `https://` site and camera permission.
+A known barcode opens stock adjustment; an unknown one opens the add item form.
 
 ## Run it
 Open `index.html` in a browser, or publish with GitHub Pages.

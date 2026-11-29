@@ -14,7 +14,7 @@ const round = n => Math.round(n * 100) / 100;
 const isOwner = () => user && user.role === 'owner';
 const canEdit = () => isOwner() || !STAFF_READ_ONLY;
 const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
-const closeLayers = () => { layers.innerHTML = ''; };
+const closeLayers = () => { stopScan(); layers.innerHTML = ''; };
 
 /* ---------- dates and status ---------- */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -264,6 +264,7 @@ function accountScreen() {
 
 /* ---------- overlays ---------- */
 function openLayer(html, cls) {
+  stopScan();
   layers.innerHTML = `<div class="layer ${cls}" data-backdrop>${html}</div>`;
 }
 const dialog = html => openLayer(`<div class="dialog form">${html}</div>`, 'center-layer');
@@ -291,18 +292,93 @@ function showEmail() {
   </div>`, '');
 }
 
+/* ---------- barcode scanner (Quagga2) ---------- */
+let scanRun = 0;                      // changes whenever the current scan is cancelled
+let cameraQueue = Promise.resolve();  // starts and stops the camera one step at a time
+let cameraOn = false;
+let onRead = null;
+
+function stopScan() {
+  scanRun++;
+  cameraQueue = cameraQueue.then(async () => {
+    if (!cameraOn) return;
+    cameraOn = false;
+    Quagga.offDetected(onRead);
+    await Quagga.stop();
+  }).catch(console.error);
+}
+
+function startCamera() {
+  const run = scanRun;
+  const say = text => { if (run === scanRun && $('#scan-message', layers)) $('#scan-message', layers).textContent = text; };
+  if (!window.Quagga) return say('The scanner did not load. Check your internet connection.');
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return say('Camera needs the https:// site. Type the barcode instead.');
+
+  cameraQueue = cameraQueue.then(() => new Promise(done => {
+    if (run !== scanRun) return done();
+    say('Starting camera…');
+    Quagga.init({
+      inputStream: {
+        type: 'LiveStream',
+        target: $('#camera', layers),
+        constraints: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+      },
+      locator: { patchSize: 'medium', halfSample: true },
+      decoder: { readers: ['ean_reader', 'ean_8_reader', 'upc_reader', 'upc_e_reader'] },
+      locate: true
+    }, error => {
+      if (error) {
+        console.error(error);
+        say('Camera not available. Allow camera access, or type the barcode.');
+        return done();
+      }
+      cameraOn = true;
+      if (run !== scanRun) return done();   // closed while starting; the queued stop releases it
+      let last = '', count = 0;
+      onRead = result => {
+        if (run !== scanRun) return;
+        const code = result.codeResult.code;
+        count = code === last ? count + 1 : 1;
+        last = code;
+        if (count >= 3) handleBarcode(code);  // three equal reads in a row avoids misreads
+      };
+      Quagga.onDetected(onRead);
+      Quagga.start();
+      say('Point the camera at a barcode');
+      done();
+    });
+  })).catch(error => { console.error(error); say('Camera not available. Type the barcode instead.'); });
+}
+
+// UPC-A can be read as 12 digits or as 13 with a leading zero.
+const sameBarcode = (a, b) => a.replace(/^0+/, '') === b.replace(/^0+/, '');
+
+function handleBarcode(code) {
+  stopScan();
+  if (navigator.vibrate) navigator.vibrate(100);
+  const item = DB.items.find(i => i.barcode && sameBarcode(i.barcode, code));
+  if (item) return adjustPanel(item.id);
+  if (canEdit()) return itemForm(null, code);
+  $('#scan-message', layers).textContent = `No item has barcode ${code}. Ask the owner to add it.`;
+}
+
 function scanner() {
+  stopScan();
   layers.innerHTML = `<div class="scanner">
+    <div id="camera"></div>
     <button class="close" data-act="close" aria-label="Close">${ICONS.close}</button>
     <div class="frame"><i></i><i></i><i></i><i></i></div>
-    <div class="scan-text"><p>Point the camera at a barcode</p><button class="text-btn" data-act="sample-scan">Sample scan existing item</button></div>
+    <div class="scan-text"><p id="scan-message" role="status">Point the camera at a barcode</p>
+      <button class="text-btn" data-act="sample-scan">Sample scan existing item</button><br>
+      <button class="text-btn" data-act="type-barcode">Type barcode</button></div>
     ${canEdit() ? '<div class="manual"><button class="text-btn" data-act="item-form">Add item manually</button></div>' : ''}
   </div>`;
+  startCamera();
 }
 
 let adjusting = null;   // { id, mode }
-function adjustPanel() {
-  const item = DB.item(1) || DB.items[0];
+function adjustPanel(id) {
+  const item = DB.item(id) || DB.items[0];
   if (!item) return;
   adjusting = { id: item.id, mode: 'add' };
   layers.insertAdjacentHTML('beforeend', `<div class="layer bottom" data-backdrop style="z-index:11">
@@ -340,7 +416,7 @@ function updateNewStock() {
   $('#new-stock', layers).textContent = value === null ? 'New stock: not possible' : `New stock: ${value} ${DB.item(adjusting.id).unit}`;
 }
 
-function itemForm(id) {
+function itemForm(id, barcode) {
   const i = id ? DB.item(id) : null;
   const val = (key, sample) => i ? `value="${esc(i[key])}"` : `placeholder="${sample}"`;
   dialog(`<form data-form="item" data-id="${i ? i.id : ''}">
@@ -351,7 +427,7 @@ function itemForm(id) {
     ${field('Reorder Level', 'reorder', 'type="number" min="0" step="any" ' + val('reorder', '10'))}
     ${field('Expiry Date', 'expiry', `type="date" value="${i ? esc(i.expiry) : ''}"`)}
     <label class="check field"><input type="checkbox" name="noExpiry" ${i && !i.expiry ? 'checked' : ''}>No expiry date</label>
-    ${field('Barcode', 'barcode', 'inputmode="numeric" ' + val('barcode', '4800010000011'))}
+    ${field('Barcode', 'barcode', 'inputmode="numeric" ' + (barcode ? `value="${esc(barcode)}"` : val('barcode', '4800010000011')))}
     ${saveCancel()}
   </form>`);
   syncExpiry();
@@ -410,7 +486,11 @@ const actions = {
   'category-form': categoryForm,
   'employee-form': employeeForm,
   scan: scanner,
-  'sample-scan': adjustPanel,
+  'sample-scan'() { stopScan(); adjustPanel(1); },
+  'type-barcode'() {
+    const code = (prompt('Barcode number') || '').replace(/\D/g, '');
+    if (code) handleBarcode(code);
+  },
   mode(el) {
     adjusting.mode = el.dataset.mode;
     $$('.modes button', layers).forEach(b => b.classList.toggle('on', b === el));
