@@ -6,6 +6,7 @@ let user = null;          // logged-in demo account
 let view = {};            // search text, filters and page of the current screen
 let emailShown = false;
 let timers = [];
+let enterTimer;           // removes the .enter animation class after a screen has loaded
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -105,7 +106,7 @@ function loginScreen() {
 }
 
 function loadingScreen() {
-  screen.innerHTML = `<div class="splash">${brand()}</div>`;
+  screen.innerHTML = `<div class="splash loading">${brand()}</div>`;
   timers.push(setTimeout(() => go('/summary'), 900));
 }
 
@@ -149,7 +150,7 @@ function summaryScreen() {
         <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d27d2d" stop-opacity=".45"/><stop offset="1" stop-color="#d27d2d" stop-opacity="0"/></linearGradient></defs>
         ${[4, 3, 2, 1, 0].map(v => `<text x="0" y="${y(v) + 4}">${v}</text><line x1="20" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#bbb"/>`).join('')}
         <polygon points="${x(0)},132 ${points} ${x(6)},132" fill="url(#fade)"/>
-        <polyline points="${points}" fill="none" stroke="#d27d2d"/>
+        <polyline points="${points}" pathLength="1" fill="none" stroke="#d27d2d"/>
         ${values.map((v, n) => `<circle cx="${x(n)}" cy="${y(v)}" r="6" fill="#fff" stroke="#d27d2d"/>`).join('')}
         ${days.map((d, n) => `<text transform="translate(${x(n) + 8} 152) rotate(-35)" text-anchor="end">${label(d)}.</text>`).join('')}
       </svg>
@@ -270,6 +271,7 @@ function openLayer(html, cls) {
 const dialog = html => openLayer(`<div class="dialog form">${html}</div>`, 'center-layer');
 
 function drawer(open = {}) {
+  const again = !!$('.drawer', layers);   // already open: expanding a section should not replay the slide-in
   const here = location.hash.slice(1);
   const section = (key, icon, label, links) => `
     <button class="nav ${open[key] ? 'open' : ''}" data-act="section" data-key="${key}"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i style="color:var(--gray)">${ICONS.expand}</i></button>
@@ -281,6 +283,7 @@ function drawer(open = {}) {
     ${section('items', ICONS.box, 'Items', [['/items', 'All Items'], ['/categories', 'Categories']])}
     ${isOwner() ? `<button class="nav" data-act="nav" data-path="/employees"><i style="color:var(--orange)">${ICONS.badge}</i><span>Employees</span></button>` : ''}
   </nav>`, '');
+  if (again) layers.firstElementChild.classList.add('still');
 }
 
 function showEmail() {
@@ -443,7 +446,7 @@ function employeeForm() {
     ${field('Username', 'username', 'placeholder="dwaynedaboss"', true)}
     ${field('Email', 'email', 'type="email" placeholder="name@example.com"', true)}
     ${field('Password', 'password', 'type="password" autocomplete="new-password"', true)}
-    ${field('Confirm Password', 'confirm2', 'type="password" autocomplete="new-password"', true)}
+    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password"', true)}
     <label class="field"><span>Role <em>*</em></span><select name="role" required><option value="">Role</option><option>Owner</option><option>Staff</option></select></label>
     <p class="error" role="alert"></p>
     ${saveCancel()}
@@ -531,7 +534,7 @@ const submits = {
     closeLayers(); draw();
   },
   employee(form, data) {
-    if (data.password !== data.confirm || data.password !== data.confirm2) { $('.error', form).textContent = 'Passwords do not match.'; return; }
+    if (data.password !== data.confirm) { $('.error', form).textContent = 'Passwords do not match.'; return; }
     DB.employees.push({ name: data.name.trim(), username: data.username.trim(), role: data.role });
     closeLayers(); draw();
   },
@@ -624,6 +627,10 @@ function render() {
   if (OWNER_ONLY.includes(name) && !isOwner()) return go('/summary');
   screen.innerHTML = '';
   draw();
+  // Play the entrance animation once per navigation, not on every redraw (search, filters, paging).
+  screen.classList.remove('enter'); void screen.offsetWidth; screen.classList.add('enter');
+  clearTimeout(enterTimer);
+  enterTimer = setTimeout(() => screen.classList.remove('enter'), 1300);
 }
 
 window.addEventListener('hashchange', render);

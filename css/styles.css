@@ -164,3 +164,58 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .scanner .close{background:#26323899;border-radius:0 0 12px 0}
 .scan-text,.scanner .manual{background:#263238b3;padding:8px 0}
 .scanner .manual{bottom:0;padding-bottom:max(15px,env(safe-area-inset-bottom))}
+
+/* ---------- animations ---------- */
+@keyframes fade{from{opacity:0}to{opacity:1}}
+@keyframes fade-up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+@keyframes slide-in{from{transform:translateX(-100%)}to{transform:none}}
+@keyframes slide-up{from{transform:translateY(100%)}to{transform:none}}
+@keyframes drop-down{from{opacity:0;transform:translateY(-120%)}to{opacity:1;transform:none}}
+@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+@keyframes sweep{from{top:8px}to{top:calc(100% - 10px)}}
+
+/* screen entrance: only while #screen has .enter (set on navigation) */
+#screen.enter .appbar h1{animation:fade .35s ease-out backwards}
+#screen.enter .content>*{animation:fade-up .35s ease-out backwards}
+#screen.enter .content>*:nth-child(2){animation-delay:.06s}
+#screen.enter .content>*:nth-child(3){animation-delay:.12s}
+#screen.enter .content>*:nth-child(4){animation-delay:.18s}
+#screen.enter .content>*:nth-child(n+5){animation-delay:.24s}
+#screen.enter .splash form>*{animation:fade-up .4s ease-out backwards}
+#screen.enter .splash form>*:nth-child(n+2){animation-delay:.08s}
+#screen.enter .splash form>*:nth-child(n+4){animation-delay:.16s}
+.splash.loading .logo{animation:pulse 1s ease-in-out infinite}
+
+/* stock chart */
+#screen.enter .chart polyline{stroke-dasharray:1;animation:draw 1s .25s ease-out backwards}
+#screen.enter .chart polygon{animation:fade .8s .5s ease-out backwards}
+#screen.enter .chart circle{transform-box:fill-box;transform-origin:center;animation:pop .3s .9s ease-out backwards}
+
+/* overlays */
+.layer{animation:fade .2s ease-out}
+.dialog{animation:pop .2s ease-out}
+.sheet{animation:slide-up .25s ease-out}
+.drawer{animation:slide-in .25s ease-out}
+.toast{animation:drop-down .4s cubic-bezier(.2,.8,.2,1)}
+.scanner{animation:fade .2s ease-out}
+.layer.still,.layer.still .drawer{animation:none}
+.drop.open .menu{animation:pop .15s ease-out}
+
+/* scanner sweep line */
+.frame::after{content:"";position:absolute;left:8px;right:8px;height:2px;background:var(--orange);box-shadow:0 0 8px var(--orange);animation:sweep 1.8s ease-in-out infinite alternate}
+
+/* touch feedback */
+.primary,.text-btn,.round,.pager button,.qty button,.modes button{transition:transform .1s,background .15s,opacity .15s}
+.primary:active,.text-btn:active,.qty button:active{transform:scale(.96)}
+.item{transition:background .15s}
+.swipe .item{transition:transform .2s,background .15s}
+.item:active{background:var(--bg)}
+.tabs button{transition:background .15s}
+.tabs button:active{background:var(--bg)}
+
+/* respect the phone's "reduce motion" setting */
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
+}
