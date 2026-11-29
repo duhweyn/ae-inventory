@@ -1,0 +1,552 @@
+const screen = document.getElementById('screen');
+const layers = document.getElementById('layers');
+const PAGE_SIZE = 5;
+
+let user = null;          // logged-in demo account
+let view = {};            // search text, filters and page of the current screen
+let emailShown = false;
+let timers = [];
+
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const round = n => Math.round(n * 100) / 100;
+const isOwner = () => user && user.role === 'owner';
+const canEdit = () => isOwner() || !STAFF_READ_ONLY;
+const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
+const closeLayers = () => { layers.innerHTML = ''; };
+
+/* ---------- dates and status ---------- */
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const date = iso => new Date(iso + 'T00:00:00');
+const longDate = iso => iso ? `${date(iso).getDate()} ${MONTHS[date(iso).getMonth()]}, ${date(iso).getFullYear()}` : 'No expiry date';
+const shortDate = iso => `${MONTHS[date(iso).getMonth()].slice(0, 3)} ${date(iso).getDate()}`;
+const daysLeft = item => item.expiry ? Math.round((date(item.expiry) - date(TODAY)) / 864e5) : Infinity;
+
+function flags(item) {
+  const left = daysLeft(item);
+  return {
+    out: item.stock <= 0,
+    low: item.stock > 0 && item.stock <= item.reorder,
+    expired: left < 0,
+    expiring: left >= 0 && left <= 3
+  };
+}
+function statusNames(item) {
+  const f = flags(item), names = [];
+  if (f.out) names.push('Out of Stock');
+  if (f.low) names.push('Low Stock');
+  if (f.expired) names.push('Expired');
+  if (f.expiring) names.push('Expiring');
+  return names.length ? names : ['In Stock'];
+}
+const statusHtml = (item, sentence) => {
+  let text = statusNames(item).join(' / ');
+  if (sentence) text = text.replace('Out of Stock', 'Out of stock').replace('Low Stock', 'Low stock');
+  const cls = text === 'In Stock' ? 'ok' : 'bad';
+  return `<small class="${cls}">${text}</small>`;
+};
+const amount = item => `${item.stock} ${esc(item.unit)}`;
+
+/* ---------- shared pieces ---------- */
+const logo = () => `<div class="logo"><img src="assets/logo.png" alt="AE Coffee &amp; Co. logo" onerror="this.parentNode.classList.add('missing');this.remove()"></div>`;
+const brand = () => `<div class="brand">${logo()}<h2>AE Coffee &amp; Co.</h2><p>Inventory</p></div>`;
+
+function shell(title, body, scan = true) {
+  screen.innerHTML = `
+    <header class="appbar">
+      <button class="round" data-act="drawer" aria-label="Menu">${ICONS.menu}</button>
+      <h1>${esc(title)}</h1>
+      ${scan ? `<button class="round" data-act="scan" aria-label="Scan barcode">${ICONS.barcode}</button>` : ''}
+    </header>
+    <div class="content">${body}</div>`;
+}
+
+const searchBox = () => `<label class="card search" style="color:var(--gray)">${ICONS.search}<input type="search" data-search placeholder="Search" value="${esc(view.q)}"></label>`;
+
+function dropdown(key, icon, label, allLabel, options) {
+  const picked = view[key] || [];
+  return `<div class="drop ${view.open === key ? 'open' : ''}" data-drop="${key}">
+    <button class="card drop-btn" data-act="toggle-drop" data-key="${key}"><i style="color:var(--gray)">${icon}</i><span>${label}</span><i style="color:var(--gray)">${ICONS.expand}</i></button>
+    <div class="card menu">
+      <label><input type="checkbox" data-filter="${key}" value="" ${picked.length ? '' : 'checked'}>${allLabel}</label>
+      ${options.map(o => `<label><input type="checkbox" data-filter="${key}" value="${esc(o)}" ${picked.includes(o) ? 'checked' : ''}>${esc(o)}</label>`).join('')}
+    </div></div>`;
+}
+const picked = (key, value) => !(view[key] || []).length || view[key].includes(value);
+const matches = text => text.toLowerCase().includes((view.q || '').toLowerCase());
+
+function paginate(list) {
+  const pages = Math.max(1, Math.ceil(list.length / PAGE_SIZE));
+  view.page = Math.min(view.page || 1, pages);
+  const rows = list.slice((view.page - 1) * PAGE_SIZE, view.page * PAGE_SIZE);
+  const pager = `<div class="pager">
+    <button data-act="page" data-step="-1" aria-label="Previous page" ${view.page === 1 ? 'disabled' : ''}><i style="color:var(--gray)">${ICONS.prev}</i></button>
+    <span>Page: <span class="num">${view.page}</span> of ${pages}</span>
+    <button data-act="page" data-step="1" aria-label="Next page" ${view.page === pages ? 'disabled' : ''}><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
+  </div>`;
+  return { rows, pager };
+}
+const empty = text => `<div class="empty">${text}</div>`;
+
+/* ---------- screens ---------- */
+function loginScreen() {
+  user = null; emailShown = false;
+  screen.innerHTML = `<div class="splash"><form data-form="login" novalidate>
+    ${brand()}
+    <div class="line-input"><input name="email" type="email" placeholder="Email" autocomplete="username"></div>
+    <div class="line-input"><input name="password" type="password" placeholder="Password" autocomplete="current-password">
+      <button type="button" data-act="eye" aria-label="Show password" style="color:var(--gray)">${ICONS.eye}</button></div>
+    <div class="row"><label class="check"><input type="checkbox" name="remember" checked>Remember me</label><button type="button" class="link">Forgot password</button></div>
+    <button class="primary">LOG IN</button>
+    <div class="center"><button type="button" class="link">Create account</button></div>
+    <p class="error center" role="alert"></p>
+  </form></div>`;
+}
+
+function loadingScreen() {
+  screen.innerHTML = `<div class="splash">${brand()}</div>`;
+  timers.push(setTimeout(() => go('/summary'), 900));
+}
+
+function summaryScreen() {
+  view.tab = view.tab || 'low';
+  view.week = view.week || 0;
+  const groups = {
+    low: DB.items.filter(i => flags(i).low || flags(i).out),
+    expired: DB.items.filter(i => flags(i).expired || flags(i).expiring),
+    ok: DB.items.filter(i => statusNames(i)[0] === 'In Stock')
+  };
+  const tab = (key, label, note, cls) => `<button class="${view.tab === key ? 'on' : ''}" data-act="tab" data-tab="${key}">${label}<b>${groups[key].length}</b><span class="${cls}">${note}</span></button>`;
+  const { rows, pager } = paginate(groups[view.tab].filter(i => picked('cats', i.category)));
+
+  const start = date('2026-10-11'); start.setDate(start.getDate() + view.week * 7);
+  const days = [...Array(7)].map((_, n) => { const d = new Date(start); d.setDate(d.getDate() + n); return d; });
+  const label = d => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+  const values = view.week === 0 ? DB.chart : Array(7).fill(0);
+  const x = n => 33 + n * 48, y = v => 132 - v * 31;
+  const points = values.map((v, n) => `${x(n)},${y(v)}`).join(' ');
+
+  shell('Stock Summary', `
+    <div class="card week">
+      <button data-act="week" data-step="-1" aria-label="Previous week"><i style="color:var(--gray)">${ICONS.prev}</i></button>
+      <span>${label(days[0])} ${days[0].getFullYear()} - ${label(days[6])} ${days[6].getFullYear()}</span>
+      <button data-act="week" data-step="1" aria-label="Next week"><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
+    </div>
+    ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
+    <div class="card">
+      <div class="tabs">
+        ${tab('low', 'Low Stock', `${DB.items.filter(i => flags(i).out).length} out of stock`, 'bad')}
+        ${tab('expired', 'Expired', `${DB.items.filter(i => flags(i).expiring).length} expiring`, 'bad')}
+        ${tab('ok', 'In Stock', '+1 this week', 'accent')}
+      </div>
+      <div class="rows">${rows.map(i => `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
+        <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></div>`).join('') || empty('No items')}</div>
+      ${pager}
+    </div>
+    <div class="card chart">Stock changes
+      <svg viewBox="0 0 340 185" role="img" aria-label="Stock changes per day">
+        <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d27d2d" stop-opacity=".45"/><stop offset="1" stop-color="#d27d2d" stop-opacity="0"/></linearGradient></defs>
+        ${[4, 3, 2, 1, 0].map(v => `<text x="0" y="${y(v) + 4}">${v}</text><line x1="20" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#bbb"/>`).join('')}
+        <polygon points="${x(0)},132 ${points} ${x(6)},132" fill="url(#fade)"/>
+        <polyline points="${points}" fill="none" stroke="#d27d2d"/>
+        ${values.map((v, n) => `<circle cx="${x(n)}" cy="${y(v)}" r="6" fill="#fff" stroke="#d27d2d"/>`).join('')}
+        ${days.map((d, n) => `<text transform="translate(${x(n) + 8} 152) rotate(-35)" text-anchor="end">${label(d)}.</text>`).join('')}
+      </svg>
+    </div>`);
+
+  // Sample email notification, shown once after login (as in Figma).
+  if (!emailShown) {
+    timers.push(setTimeout(() => {
+      if (layers.innerHTML) return;
+      emailShown = true;
+      showEmail();
+    }, 800));
+  }
+}
+
+function itemsScreen() {
+  const list = DB.items.filter(i => matches(i.name) && picked('cats', i.category) &&
+    (!(view.status || []).length || statusNames(i).some(s => view.status.includes(s))));
+  const { rows, pager } = paginate(list);
+  const row = i => {
+    const main = `<button class="item" data-act="open-item" data-id="${i.id}"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
+      <div class="end">${amount(i)}${statusHtml(i)}</div></button>`;
+    return canEdit()
+      ? `<div class="swipe" data-id="${i.id}"><button class="trash" data-act="delete-item" data-id="${i.id}" aria-label="Delete ${esc(i.name)}" style="color:#fff">${ICONS.trash}</button>${main}</div>`
+      : main;
+  };
+  shell('All Items', `
+    ${searchBox()}
+    <div class="drops">
+      ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
+      ${dropdown('status', ICONS.status, 'Status', 'All Status', ['Out of Stock', 'Low Stock', 'In Stock', 'Expired', 'Expiring'])}
+    </div>
+    <div class="card">
+      <div class="rows">
+        ${canEdit() ? '<div class="addrow"><button class="text-btn" data-act="item-form">Add item</button></div>' : ''}
+        ${rows.map(row).join('') || empty('No items found')}
+      </div>${pager}
+    </div>`);
+}
+
+function itemScreen(id) {
+  const i = DB.item(id);
+  if (!i) return go('/items');
+  const kv = (k, v, cls = '') => `<div class="kv ${cls}"><span>${k}</span><span>${esc(v)}</span></div>`;
+  const status = statusNames(i).join(' / ');
+  const changes = DB.audit.filter(a => a.item === i.name).slice(0, 3);
+  shell(i.name, `
+    <div class="card">
+      <div class="stock">Current Stock<strong>${amount(i)}</strong><p class="${status === 'In Stock' ? 'accent' : 'bad'}">${status}</p></div>
+      ${kv('Category', i.category)}
+      ${kv('Reorder Level', i.reorder)}
+      ${kv('Expiry', longDate(i.expiry), 'small-value')}
+      ${kv('Barcode', i.barcode || 'None', 'small-value')}
+      ${kv('Last Updated', longDate(i.updated))}
+      ${canEdit() ? `<div class="kv"><button class="text-btn" data-act="item-form" data-id="${i.id}">Edit</button></div>` : ''}
+    </div>
+    <div class="card"><h3>Recent changes</h3><div class="rows">
+      ${changes.map(a => `<div class="item"><div>${esc(a.reason)}<small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
+        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`).join('') || empty('No changes yet')}
+    </div></div>`);
+}
+
+function categoriesScreen() {
+  const { rows, pager } = paginate(DB.categories.filter(matches));
+  shell('Categories', `
+    ${searchBox()}
+    <div class="card"><div class="rows">
+      ${canEdit() ? '<div class="addrow"><button class="text-btn" data-act="category-form">Add category</button></div>' : ''}
+      ${rows.map(c => { const n = DB.items.filter(i => i.category === c).length; return `<div class="item slim"><span>${esc(c)}</span><span>${n} item${n === 1 ? '' : 's'}</span></div>`; }).join('') || empty('No categories found')}
+    </div>${pager}</div>`);
+}
+
+function auditScreen() {
+  const names = DB.employees.map(e => e.name);
+  const list = DB.audit.filter(a => matches(`${a.item} ${a.reason} ${a.who}`) &&
+    (!(view.people || []).length || view.people.some(n => n.split(' ')[0] === a.who)));
+  const { rows, pager } = paginate(list);
+  shell('Audit Trail', `
+    ${searchBox()}
+    ${dropdown('people', ICONS.person, 'Employees', 'All Employees', names)}
+    <div class="card"><div class="rows">
+      ${rows.map(a => `<div class="item"><div>${esc(a.item)}<small>${esc(a.reason)}</small><small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
+        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`).join('') || empty('No entries found')}
+    </div>${pager}</div>`);
+}
+
+function employeesScreen() {
+  const { rows, pager } = paginate(DB.employees);
+  shell('Employees', `<div class="card"><div class="rows">
+    <div class="addrow"><button class="text-btn" data-act="employee-form">Add employee</button></div>
+    ${rows.map(e => `<div class="item"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end">${esc(e.role)}</div></div>`).join('')}
+  </div>${pager}</div>`);
+}
+
+const field = (label, name, attrs = '', required = false) =>
+  `<label class="field"><span>${label}${required ? ' <em>*</em>' : ''}</span><input name="${name}" ${attrs} ${required ? 'required' : ''}></label>`;
+const saveCancel = (cancel = 'close') =>
+  `<div class="actions"><button class="text-btn">Save</button><button type="button" class="text-btn gray" data-act="${cancel}">Cancel</button></div>`;
+
+function accountScreen() {
+  shell('Account', `<div class="card form">
+    <form data-form="account">
+      ${field('Business Name', 'business', `value="${esc(user.business)}"`, true)}
+      ${field('Email', 'email', `type="email" value="${esc(user.email)}"`, true)}
+      ${field('Password', 'password', 'type="password" value="**********"', true)}
+      ${saveCancel('back')}
+    </form>
+    <div class="danger"><div>Delete Account<p>This will permanently delete your account and all its data.</p></div>
+      <button class="text-btn red" data-act="delete-account">Delete</button></div>
+  </div>`, false);
+}
+
+/* ---------- overlays ---------- */
+function openLayer(html, cls) {
+  layers.innerHTML = `<div class="layer ${cls}" data-backdrop>${html}</div>`;
+}
+const dialog = html => openLayer(`<div class="dialog form">${html}</div>`, 'center-layer');
+
+function drawer(open = {}) {
+  const here = location.hash.slice(1);
+  const section = (key, icon, label, links) => `
+    <button class="nav ${open[key] ? 'open' : ''}" data-act="section" data-key="${key}"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i style="color:var(--gray)">${ICONS.expand}</i></button>
+    ${open[key] ? links.map(([path, text]) => `<button class="sub ${here === path ? 'on' : ''}" data-act="nav" data-path="${path}">${text}</button>`).join('') : ''}`;
+  openLayer(`<nav class="drawer" style="position:relative" data-open='${JSON.stringify(open)}'>
+    <button class="user ${open.user ? 'open' : ''}" data-act="section" data-key="user">${ICONS.avatar}<div>${isOwner() ? 'Owner' : 'Staff'}<small>${esc(user.first)}</small></div><i style="color:var(--gray)">${ICONS.expand}</i></button>
+    ${open.user ? '<div class="card account-menu"><button data-act="nav" data-path="/account">Account</button><button data-act="nav" data-path="/login">Sign Out</button></div>' : ''}
+    ${section('reports', ICONS.reports, 'Reports', [['/summary', 'Stock Summary'], ...(isOwner() ? [['/audit', 'Audit Trail']] : [])])}
+    ${section('items', ICONS.box, 'Items', [['/items', 'All Items'], ['/categories', 'Categories']])}
+    ${isOwner() ? `<button class="nav" data-act="nav" data-path="/employees"><i style="color:var(--orange)">${ICONS.badge}</i><span>Employees</span></button>` : ''}
+  </nav>`, '');
+}
+
+function showEmail() {
+  openLayer(`<div class="toast" role="alertdialog" aria-label="Sample email notification">
+    <div class="mail" style="color:var(--orange)">${ICONS.mail}</div>
+    <div><small>Gmail · ${esc(user.email)} · now</small><b>AE Inventory</b>
+      <ul><li>Fresh milk: 2 L left, reorder level 5 L</li><li>Coffee beans: 1 kg left, reorder level 2 kg</li><li>Pastries: expire in 2 days</li></ul>
+      <button data-act="close">Delete</button><button data-act="close">Mark as read</button><button data-act="close">Reply</button></div>
+  </div>`, '');
+}
+
+function scanner() {
+  layers.innerHTML = `<div class="scanner">
+    <button class="close" data-act="close" aria-label="Close">${ICONS.close}</button>
+    <div class="frame"><i></i><i></i><i></i><i></i></div>
+    <div class="scan-text"><p>Point the camera at a barcode</p><button class="text-btn" data-act="sample-scan">Sample scan existing item</button></div>
+    ${canEdit() ? '<div class="manual"><button class="text-btn" data-act="item-form">Add item manually</button></div>' : ''}
+  </div>`;
+}
+
+let adjusting = null;   // { id, mode }
+function adjustPanel() {
+  const item = DB.item(1) || DB.items[0];
+  if (!item) return;
+  adjusting = { id: item.id, mode: 'add' };
+  layers.insertAdjacentHTML('beforeend', `<div class="layer bottom" data-backdrop style="z-index:11">
+    <form class="sheet" data-form="adjust">
+      <div class="pad">${esc(item.name)}<div style="color:var(--gray)">Current Stock: ${amount(item)}</div></div>
+      <div class="modes">
+        <button type="button" class="on" data-act="mode" data-mode="add">ADD</button>
+        <button type="button" class="remove" data-act="mode" data-mode="remove">REMOVE</button>
+        <button type="button" data-act="mode" data-mode="set">SET TO</button>
+      </div>
+      <div class="qty">
+        <button type="button" data-act="step" data-step="-1" aria-label="Decrease" style="color:var(--gray)">${ICONS.minus}</button>
+        <input name="qty" inputmode="decimal" value="2" aria-label="Quantity">
+        <button type="button" data-act="step" data-step="1" aria-label="Increase" style="color:var(--gray)">${ICONS.plus}</button>
+      </div>
+      <div class="pad">
+        ${field('Reason', 'reason', 'value="Restock"')}
+        ${field('Note', 'note')}
+        <p class="accent" id="new-stock" style="margin-bottom:20px"></p>
+        <p class="error" role="alert"></p>
+        ${saveCancel()}
+      </div>
+    </form></div>`);
+  updateNewStock();
+}
+function newStock() {
+  const qty = Number($('[name=qty]', layers).value);
+  const item = DB.item(adjusting.id);
+  if (!Number.isFinite(qty) || qty < 0) return null;
+  const result = adjusting.mode === 'add' ? item.stock + qty : adjusting.mode === 'remove' ? item.stock - qty : qty;
+  return result < 0 ? null : round(result);
+}
+function updateNewStock() {
+  const value = newStock();
+  $('#new-stock', layers).textContent = value === null ? 'New stock: not possible' : `New stock: ${value} ${DB.item(adjusting.id).unit}`;
+}
+
+function itemForm(id) {
+  const i = id ? DB.item(id) : null;
+  const val = (key, sample) => i ? `value="${esc(i[key])}"` : `placeholder="${sample}"`;
+  dialog(`<form data-form="item" data-id="${i ? i.id : ''}">
+    ${field('Name', 'name', val('name', 'Fresh Milk'), true)}
+    <label class="field"><span>Category <em>*</em></span><select name="category" required>${DB.categories.map(c => `<option ${i && i.category === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select></label>
+    ${field('Current Stock', 'stock', 'type="number" min="0" step="any" ' + val('stock', '3'), true)}
+    ${field('Unit', 'unit', val('unit', 'L'), true)}
+    ${field('Reorder Level', 'reorder', 'type="number" min="0" step="any" ' + val('reorder', '10'))}
+    ${field('Expiry Date', 'expiry', `type="date" value="${i ? esc(i.expiry) : ''}"`)}
+    <label class="check field"><input type="checkbox" name="noExpiry" ${i && !i.expiry ? 'checked' : ''}>No expiry date</label>
+    ${field('Barcode', 'barcode', 'inputmode="numeric" ' + val('barcode', '4800010000011'))}
+    ${saveCancel()}
+  </form>`);
+  syncExpiry();
+}
+function syncExpiry() {
+  const box = $('[name=noExpiry]', layers);
+  if (box) $('[name=expiry]', layers).disabled = box.checked;
+}
+
+function employeeForm() {
+  // Two "Confirm Password" fields are kept because the Figma form has them.
+  dialog(`<form data-form="employee">
+    ${field('Full Name', 'name', 'placeholder="Dwayne Basterechia"', true)}
+    ${field('Username', 'username', 'placeholder="dwaynedaboss"', true)}
+    ${field('Email', 'email', 'type="email" placeholder="name@example.com"', true)}
+    ${field('Password', 'password', 'type="password" autocomplete="new-password"', true)}
+    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password"', true)}
+    ${field('Confirm Password', 'confirm2', 'type="password" autocomplete="new-password"', true)}
+    <label class="field"><span>Role <em>*</em></span><select name="role" required><option value="">Role</option><option>Owner</option><option>Staff</option></select></label>
+    <p class="error" role="alert"></p>
+    ${saveCancel()}
+  </form>`);
+}
+function categoryForm() {
+  dialog(`<form data-form="category">${field('Category Name', 'name', 'placeholder="Dairy"', true)}<p class="error" role="alert"></p>${saveCancel()}</form>`);
+}
+
+/* ---------- events ---------- */
+const actions = {
+  eye(el) {
+    const input = $('[name=password]');
+    const show = input.type === 'password';
+    input.type = show ? 'text' : 'password';
+    el.innerHTML = show ? ICONS.eyeoff : ICONS.eye;
+    el.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  },
+  drawer: () => drawer(),
+  section(el) {
+    const open = JSON.parse($('.drawer', layers).dataset.open);
+    open[el.dataset.key] = !open[el.dataset.key];
+    drawer(open);
+  },
+  nav: el => { closeLayers(); go(el.dataset.path); },
+  close: closeLayers,
+  back: () => history.back(),
+  'toggle-drop'(el) { view.open = view.open === el.dataset.key ? null : el.dataset.key; draw(); },
+  tab(el) { view.tab = el.dataset.tab; view.page = 1; draw(); },
+  week(el) { view.week += Number(el.dataset.step); draw(); },
+  page(el) { view.page += Number(el.dataset.step); draw(); },
+  'open-item': el => go('/item/' + el.dataset.id),
+  'delete-item'(el) {
+    const item = DB.item(el.dataset.id);
+    if (confirm(`Delete ${item.name}?`)) { DB.removeItem(item.id, user.first); draw(); }
+  },
+  'item-form': el => itemForm(el.dataset.id),
+  'category-form': categoryForm,
+  'employee-form': employeeForm,
+  scan: scanner,
+  'sample-scan': adjustPanel,
+  mode(el) {
+    adjusting.mode = el.dataset.mode;
+    $$('.modes button', layers).forEach(b => b.classList.toggle('on', b === el));
+    updateNewStock();
+  },
+  step(el) {
+    const input = $('[name=qty]', layers);
+    input.value = Math.max(0, round((Number(input.value) || 0) + Number(el.dataset.step)));
+    updateNewStock();
+  },
+  'delete-account'() {
+    if (confirm('Delete this account? (Prototype only: nothing is really deleted.)')) go('/login');
+  }
+};
+
+const submits = {
+  login(form, data) {
+    const account = DB.accounts[data.email.trim().toLowerCase()];
+    if (!account || !data.password) {
+      $('.error', form).textContent = 'Demo login: owner@demo.com or staff@demo.com, any password.';
+      return;
+    }
+    user = account;
+    go('/loading');
+  },
+  item(form, data) {
+    const values = {
+      name: data.name.trim(), category: data.category, unit: data.unit.trim(), barcode: data.barcode.trim(),
+      stock: Number(data.stock), reorder: Number(data.reorder) || 0,
+      expiry: data.noExpiry ? '' : data.expiry || ''
+    };
+    if (!values.name || !values.unit) return;
+    DB.saveItem(form.dataset.id, values, user.first);
+    closeLayers(); draw();
+  },
+  adjust(form, data) {
+    const value = newStock();
+    if (value === null) { $('.error', form).textContent = 'Enter a quantity that does not make the stock negative.'; return; }
+    DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', data.note.trim(), user.first);
+    closeLayers(); draw();
+  },
+  employee(form, data) {
+    if (data.password !== data.confirm || data.password !== data.confirm2) { $('.error', form).textContent = 'Passwords do not match.'; return; }
+    DB.employees.push({ name: data.name.trim(), username: data.username.trim(), role: data.role });
+    closeLayers(); draw();
+  },
+  category(form, data) {
+    const name = data.name.trim();
+    if (!name || DB.categories.some(c => c.toLowerCase() === name.toLowerCase())) { $('.error', form).textContent = 'Enter a new category name.'; return; }
+    DB.categories.push(name);
+    closeLayers(); draw();
+  },
+  account(form, data) {
+    user.business = data.business.trim();
+    user.email = data.email.trim();
+    history.back();
+  }
+};
+
+let swipe = null, swiped = false;
+document.addEventListener('pointerdown', e => {
+  swiped = false;
+  const row = e.target.closest('.swipe');
+  swipe = row ? { row, x: e.clientX } : null;
+});
+document.addEventListener('pointermove', e => {
+  if (!swipe) return;
+  const dx = e.clientX - swipe.x;
+  if (Math.abs(dx) > 30) { swipe.row.classList.toggle('open', dx < 0); swiped = true; }
+});
+document.addEventListener('pointerup', () => { swipe = null; });
+document.addEventListener('dragstart', e => e.preventDefault());
+
+document.addEventListener('click', e => {
+  if (swiped) { swiped = false; return; }     // a swipe is not a tap
+  if (e.target.matches('[data-backdrop]')) return closeLayers();
+  const el = e.target.closest('[data-act]');
+  if (view.open && !e.target.closest('.drop')) { view.open = null; $$('.drop').forEach(d => d.classList.remove('open')); }
+  if (el && actions[el.dataset.act]) actions[el.dataset.act](el);
+});
+
+document.addEventListener('submit', e => {
+  e.preventDefault();
+  const form = e.target;
+  if (form.dataset.form !== 'login' && !form.reportValidity()) return;
+  submits[form.dataset.form](form, Object.fromEntries(new FormData(form)));
+});
+
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.matches('[data-search]')) {
+    view.q = t.value; view.page = 1; draw();
+    const box = $('[data-search]'); box.focus();
+  } else if (t.name === 'qty') updateNewStock();
+});
+
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.dataset.filter) {
+    const key = t.dataset.filter;
+    const set = new Set(view[key] || []);
+    if (!t.value) set.clear(); else if (t.checked) set.add(t.value); else set.delete(t.value);
+    view[key] = [...set]; view.page = 1; draw();
+  } else if (t.name === 'noExpiry') syncExpiry();
+});
+
+/* ---------- router ---------- */
+const routes = {
+  login: loginScreen, loading: loadingScreen, summary: summaryScreen, items: itemsScreen, item: itemScreen,
+  categories: categoriesScreen, audit: auditScreen, employees: employeesScreen, account: accountScreen
+};
+const OWNER_ONLY = ['audit', 'employees'];
+
+// Redraw the current screen and keep the scroll position.
+function draw() {
+  const [, name, arg] = location.hash.split('/');
+  const top = $('.content') ? $('.content').scrollTop : 0;
+  // Keep the search input in place while typing so the phone keyboard stays open.
+  const typing = document.activeElement && document.activeElement.matches('[data-search]');
+  const oldSearch = typing ? document.activeElement.closest('.search') : null;
+  routes[name](arg);
+  if (oldSearch && $('.search')) { $('.search').replaceWith(oldSearch); oldSearch.querySelector('input').focus(); }
+  if ($('.content')) $('.content').scrollTop = top;
+}
+
+function render() {
+  const name = location.hash.split('/')[1];
+  timers.forEach(clearTimeout); timers = [];
+  closeLayers();
+  view = {};
+  if (!routes[name]) return go('/login');
+  if (name !== 'login' && !user) return go('/login');           // reload or direct link
+  if (OWNER_ONLY.includes(name) && !isOwner()) return go('/summary');
+  screen.innerHTML = '';
+  draw();
+}
+
+window.addEventListener('hashchange', render);
+render();
