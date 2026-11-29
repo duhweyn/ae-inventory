@@ -29,8 +29,18 @@ Open `index.html` in a browser, or publish with GitHub Pages.
 In Figma, select the circular logo on the Login screen, export it as PNG (3x),
 and save it as `assets/logo.png`. Until then a plain orange circle is shown.
 
+## Animations
+Modelled on the Figma prototype.
+- Screen changes dissolve (about 0.3 s): the old screen fades out over the new one.
+- Login fields have floating labels.
+- The sample email notification drops in over a dimmed screen and lifts away after `TOAST_MS` (4.5 s, top of `js/app.js`). Touching it keeps it on screen.
+- The drawer slides in and out. Reports and Items open like an accordion, and the account menu fades in.
+- Dropdown menus fade in and their arrows turn. Both can stay open at once.
+- The Stock Summary tab underline slides between tabs.
+- Animations always play, even when the system "reduce motion" setting is on (this is a demo prototype).
+
 ## Files
 - `js/data.js` sample data and all data operations (replace with Supabase later). Also holds `STAFF_READ_ONLY`.
 - `js/app.js` screens, navigation and interactions
 - `js/icons.js` icons from the Figma file
-- `css/styles.css` styling
+- `css/styles.css` styling and animations

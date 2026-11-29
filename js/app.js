@@ -1,12 +1,15 @@
 const screen = document.getElementById('screen');
 const layers = document.getElementById('layers');
+const phone = document.getElementById('phone');
 const PAGE_SIZE = 10;
+const TOAST_MS = 4500;    // how long the sample email notification stays before it lifts away
+const TABS = ['low', 'expired', 'ok'];
 
 let user = null;          // logged-in demo account
 let view = {};            // search text, filters and page of the current screen
 let emailShown = false;
 let timers = [];
-let enterTimer;           // removes the .enter animation class after a screen has loaded
+let closeTimer;           // finishes the closing animation of the overlays
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -15,7 +18,21 @@ const round = n => Math.round(n * 100) / 100;
 const isOwner = () => user && user.role === 'owner';
 const canEdit = () => isOwner() || !STAFF_READ_ONLY;
 const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
-const closeLayers = () => { stopScan(); layers.innerHTML = ''; };
+
+// Remove the overlays at once.
+const closeLayers = () => {
+  clearTimeout(closeTimer);
+  layers.classList.remove('closing');
+  stopScan();
+  layers.innerHTML = '';
+};
+// Close the overlays with their exit animation (drawer slides out, dialog and toast fade away).
+function dismissLayers() {
+  if (!layers.children.length || layers.classList.contains('closing')) return;
+  if ($('.scanner', layers)) return closeLayers();   // the camera screen closes at once
+  layers.classList.add('closing');
+  closeTimer = setTimeout(closeLayers, 260);
+}
 
 /* ---------- dates and status ---------- */
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -67,7 +84,8 @@ const searchBox = () => `<label class="card search" style="color:var(--gray)">${
 
 function dropdown(key, icon, label, allLabel, options) {
   const picked = view[key] || [];
-  return `<div class="drop ${view.open === key ? 'open' : ''}" data-drop="${key}">
+  const isOpen = (view.open || []).includes(key);
+  return `<div class="drop ${isOpen ? 'open' : ''}" data-drop="${key}">
     <button class="card drop-btn" data-act="toggle-drop" data-key="${key}"><i style="color:var(--gray)">${icon}</i><span>${label}</span><i style="color:var(--gray)">${ICONS.expand}</i></button>
     <div class="card menu">
       <label><input type="checkbox" data-filter="${key}" value="" ${picked.length ? '' : 'checked'}>${allLabel}</label>
@@ -91,13 +109,16 @@ function paginate(list) {
 const empty = text => `<div class="empty">${text}</div>`;
 
 /* ---------- screens ---------- */
+const floatField = (name, type, label, autocomplete, extra = '') =>
+  `<div class="line-input"><input id="f-${name}" name="${name}" type="${type}" placeholder=" " autocomplete="${autocomplete}"><label for="f-${name}">${label}</label>${extra}</div>`;
+
 function loginScreen() {
   user = null; emailShown = false;
   screen.innerHTML = `<div class="splash"><form data-form="login" novalidate>
     ${brand()}
-    <div class="line-input"><input name="email" type="email" placeholder="Email" autocomplete="username"></div>
-    <div class="line-input"><input name="password" type="password" placeholder="Password" autocomplete="current-password">
-      <button type="button" data-act="eye" aria-label="Show password" style="color:var(--gray)">${ICONS.eye}</button></div>
+    ${floatField('email', 'email', 'Email', 'username')}
+    ${floatField('password', 'password', 'Password', 'current-password',
+      `<button type="button" data-act="eye" aria-label="Show password" style="color:var(--gray)">${ICONS.eye}</button>`)}
     <div class="row"><label class="check"><input type="checkbox" name="remember" checked>Remember me</label><button type="button" class="link">Forgot password</button></div>
     <button class="primary">LOG IN</button>
     <div class="center"><button type="button" class="link">Create account</button></div>
@@ -140,6 +161,7 @@ function summaryScreen() {
         ${tab('low', 'Low Stock', `${DB.items.filter(i => flags(i).out).length} out of stock`, 'bad')}
         ${tab('expired', 'Expired', `${DB.items.filter(i => flags(i).expiring).length} expiring`, 'bad')}
         ${tab('ok', 'In Stock', '+1 this week', 'accent')}
+        <i class="ink" style="transform:translateX(${TABS.indexOf(view.tab) * 100}%)"></i>
       </div>
       <div class="rows">${rows.map(i => `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
         <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></div>`).join('') || empty('No items')}</div>
@@ -155,6 +177,17 @@ function summaryScreen() {
         ${days.map((d, n) => `<text transform="translate(${x(n) + 8} 152) rotate(-35)" text-anchor="end">${label(d)}.</text>`).join('')}
       </svg>
     </div>`);
+
+  // The tab underline slides from the tab that was open before to the new one.
+  if (view.tabFrom && view.tabFrom !== view.tab) {
+    const ink = $('.tabs .ink');
+    ink.style.transition = 'none';
+    ink.style.transform = `translateX(${TABS.indexOf(view.tabFrom) * 100}%)`;
+    void ink.offsetWidth;
+    ink.style.transition = '';
+    ink.style.transform = `translateX(${TABS.indexOf(view.tab) * 100}%)`;
+  }
+  view.tabFrom = null;
 
   // Sample email notification, shown once after login (as in Figma).
   if (!emailShown) {
@@ -265,25 +298,30 @@ function accountScreen() {
 
 /* ---------- overlays ---------- */
 function openLayer(html, cls) {
+  clearTimeout(closeTimer);
+  layers.classList.remove('closing');
   stopScan();
   layers.innerHTML = `<div class="layer ${cls}" data-backdrop>${html}</div>`;
 }
 const dialog = html => openLayer(`<div class="dialog form">${html}</div>`, 'center-layer');
 
-function drawer(open = {}) {
-  const again = !!$('.drawer', layers);   // already open: expanding a section should not replay the slide-in
+// The drawer is built once. Its sections open and close in place, so they can animate.
+function drawer() {
   const here = location.hash.slice(1);
   const section = (key, icon, label, links) => `
-    <button class="nav ${open[key] ? 'open' : ''}" data-act="section" data-key="${key}"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i style="color:var(--gray)">${ICONS.expand}</i></button>
-    ${open[key] ? links.map(([path, text]) => `<button class="sub ${here === path ? 'on' : ''}" data-act="nav" data-path="${path}">${text}</button>`).join('') : ''}`;
-  openLayer(`<nav class="drawer" style="position:relative" data-open='${JSON.stringify(open)}'>
-    <button class="user ${open.user ? 'open' : ''}" data-act="section" data-key="user">${ICONS.avatar}<div>${isOwner() ? 'Owner' : 'Staff'}<small>${esc(user.first)}</small></div><i style="color:var(--gray)">${ICONS.expand}</i></button>
-    ${open.user ? '<div class="card account-menu"><button data-act="nav" data-path="/account">Account</button><button data-act="nav" data-path="/login">Sign Out</button></div>' : ''}
+    <div class="sec" data-sec="${key}">
+      <button class="nav" data-act="section" data-key="${key}" aria-expanded="false"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
+      <div class="subs"><div class="subs-in">
+        ${links.map(([path, text]) => `<button class="sub ${here === path ? 'on' : ''}" data-act="nav" data-path="${path}">${text}</button>`).join('')}
+      </div></div>
+    </div>`;
+  openLayer(`<nav class="drawer" style="position:relative">
+    <button class="user" data-act="section" data-key="user" aria-expanded="false">${ICONS.avatar}<div>${isOwner() ? 'Owner' : 'Staff'}<small>${esc(user.first)}</small></div><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
+    <div class="card account-menu"><button data-act="nav" data-path="/account">Account</button><button data-act="nav" data-path="/login">Sign Out</button></div>
     ${section('reports', ICONS.reports, 'Reports', [['/summary', 'Stock Summary'], ...(isOwner() ? [['/audit', 'Audit Trail']] : [])])}
     ${section('items', ICONS.box, 'Items', [['/items', 'All Items'], ['/categories', 'Categories']])}
     ${isOwner() ? `<button class="nav" data-act="nav" data-path="/employees"><i style="color:var(--orange)">${ICONS.badge}</i><span>Employees</span></button>` : ''}
   </nav>`, '');
-  if (again) layers.firstElementChild.classList.add('still');
 }
 
 function showEmail() {
@@ -293,6 +331,10 @@ function showEmail() {
       <ul><li>Fresh milk: 2 L left, reorder level 5 L</li><li>Coffee beans: 1 kg left, reorder level 2 kg</li><li>Pastries: expire in 2 days</li></ul>
       <button data-act="close">Delete</button><button data-act="close">Mark as read</button><button data-act="close">Reply</button></div>
   </div>`, '');
+  // As in Figma, the notification lifts away by itself. Touching it keeps it on screen.
+  const hide = setTimeout(dismissLayers, TOAST_MS);
+  timers.push(hide);
+  $('.toast', layers).addEventListener('pointerdown', () => clearTimeout(hide));
 }
 
 /* ---------- barcode scanner (Quagga2) ---------- */
@@ -366,6 +408,8 @@ function handleBarcode(code) {
 }
 
 function scanner() {
+  clearTimeout(closeTimer);
+  layers.classList.remove('closing');
   stopScan();
   layers.innerHTML = `<div class="scanner">
     <div id="camera"></div>
@@ -467,17 +511,25 @@ const actions = {
   },
   drawer: () => drawer(),
   section(el) {
-    const open = JSON.parse($('.drawer', layers).dataset.open);
-    open[el.dataset.key] = !open[el.dataset.key];
-    drawer(open);
+    // Open or close in place, so the chevron turns and the links slide open.
+    const box = el.dataset.key === 'user' ? el : el.closest('.sec');
+    el.setAttribute('aria-expanded', box.classList.toggle('open'));
   },
-  nav: el => { closeLayers(); go(el.dataset.path); },
-  close: closeLayers,
+  // Keep the drawer on screen: the screen change dissolves it together with the old screen.
+  nav: el => go(el.dataset.path),
+  close: dismissLayers,
   back: () => history.back(),
-  'toggle-drop'(el) { view.open = view.open === el.dataset.key ? null : el.dataset.key; draw(); },
-  tab(el) { view.tab = el.dataset.tab; view.page = 1; draw(); },
-  week(el) { view.week += Number(el.dataset.step); draw(); },
-  page(el) { view.page += Number(el.dataset.step); draw(); },
+  'toggle-drop'(el) {
+    // Dropdowns open and close in place (both can stay open, as in Figma).
+    const key = el.dataset.key;
+    const open = new Set(view.open || []);
+    if (open.has(key)) open.delete(key); else open.add(key);
+    view.open = [...open];
+    el.closest('.drop').classList.toggle('open', open.has(key));
+  },
+  tab(el) { view.tabFrom = view.tab; view.tab = el.dataset.tab; view.page = 1; view.swap = '.rows'; draw(); },
+  week(el) { view.week += Number(el.dataset.step); view.swap = '.chart svg'; draw(); },
+  page(el) { view.page += Number(el.dataset.step); view.swap = '.rows'; draw(); },
   'open-item': el => go('/item/' + el.dataset.id),
   'delete-item'(el) {
     const item = DB.item(el.dataset.id);
@@ -525,24 +577,24 @@ const submits = {
     };
     if (!values.name || !values.unit) return;
     DB.saveItem(form.dataset.id, values, user.first);
-    closeLayers(); draw();
+    dismissLayers(); draw();
   },
   adjust(form, data) {
     const value = newStock();
     if (value === null) { $('.error', form).textContent = 'Enter a quantity that does not make the stock negative.'; return; }
     DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', data.note.trim(), user.first);
-    closeLayers(); draw();
+    dismissLayers(); draw();
   },
   employee(form, data) {
     if (data.password !== data.confirm) { $('.error', form).textContent = 'Passwords do not match.'; return; }
     DB.employees.push({ name: data.name.trim(), username: data.username.trim(), role: data.role });
-    closeLayers(); draw();
+    dismissLayers(); draw();
   },
   category(form, data) {
     const name = data.name.trim();
     if (!name || DB.categories.some(c => c.toLowerCase() === name.toLowerCase())) { $('.error', form).textContent = 'Enter a new category name.'; return; }
     DB.categories.push(name);
-    closeLayers(); draw();
+    dismissLayers(); draw();
   },
   account(form, data) {
     user.business = data.business.trim();
@@ -567,9 +619,9 @@ document.addEventListener('dragstart', e => e.preventDefault());
 
 document.addEventListener('click', e => {
   if (swiped) { swiped = false; return; }     // a swipe is not a tap
-  if (e.target.matches('[data-backdrop]')) return closeLayers();
+  if (e.target.matches('[data-backdrop]')) return dismissLayers();
   const el = e.target.closest('[data-act]');
-  if (view.open && !e.target.closest('.drop')) { view.open = null; $$('.drop').forEach(d => d.classList.remove('open')); }
+  if ((view.open || []).length && !e.target.closest('.drop')) { view.open = []; $$('.drop').forEach(d => d.classList.remove('open')); }
   if (el && actions[el.dataset.act]) actions[el.dataset.act](el);
 });
 
@@ -594,7 +646,7 @@ document.addEventListener('change', e => {
     const key = t.dataset.filter;
     const set = new Set(view[key] || []);
     if (!t.value) set.clear(); else if (t.checked) set.add(t.value); else set.delete(t.value);
-    view[key] = [...set]; view.page = 1; draw();
+    view[key] = [...set]; view.page = 1; view.swap = '.rows'; draw();
   } else if (t.name === 'noExpiry') syncExpiry();
 });
 
@@ -615,10 +667,33 @@ function draw() {
   routes[name](arg);
   if (oldSearch && $('.search')) { $('.search').replaceWith(oldSearch); oldSearch.querySelector('input').focus(); }
   if ($('.content')) $('.content').scrollTop = top;
+  // Content that changed inside the screen (tab, page, filter, week) fades in.
+  if (view.swap) { $$(view.swap, screen).forEach(n => n.classList.add('swap')); view.swap = null; }
+}
+
+// Copy what is on screen (the screen and any open drawer or dialog) so it can dissolve away.
+function snapshot() {
+  if (!screen.firstElementChild) return null;
+  const ghost = document.createElement('div');
+  ghost.id = 'ghost';
+  const clone = screen.cloneNode(true);
+  clone.removeAttribute('id');
+  clone.className = 'screen-clone';
+  ghost.append(clone, ...[...layers.children].map(c => c.cloneNode(true)));
+  return { ghost, top: $('.content') ? $('.content').scrollTop : 0 };
+}
+function dissolve(snap) {
+  const old = $('#ghost');
+  if (old) old.remove();
+  phone.append(snap.ghost);
+  const content = $('.content', snap.ghost);
+  if (content) content.scrollTop = snap.top;
+  setTimeout(() => snap.ghost.remove(), 350);
 }
 
 function render() {
   const name = location.hash.split('/')[1];
+  const snap = snapshot();
   timers.forEach(clearTimeout); timers = [];
   closeLayers();
   view = {};
@@ -627,10 +702,8 @@ function render() {
   if (OWNER_ONLY.includes(name) && !isOwner()) return go('/summary');
   screen.innerHTML = '';
   draw();
-  // Play the entrance animation once per navigation, not on every redraw (search, filters, paging).
-  screen.classList.remove('enter'); void screen.offsetWidth; screen.classList.add('enter');
-  clearTimeout(enterTimer);
-  enterTimer = setTimeout(() => screen.classList.remove('enter'), 1300);
+  // Screen to screen change: the old screen dissolves into the new one, as in the Figma prototype.
+  if (snap) dissolve(snap);
 }
 
 window.addEventListener('hashchange', render);

@@ -6,7 +6,7 @@ button,input,select{font:inherit;color:inherit;background:none;border:0}
 button{cursor:pointer;-webkit-tap-highlight-color:transparent}
 svg{display:block;flex:none}
 #phone{position:relative;width:100%;max-width:430px;height:100vh;height:100dvh;overflow:hidden;background:#fff}
-#screen{position:absolute;inset:0;display:flex;flex-direction:column}
+#screen,.screen-clone{position:absolute;inset:0;display:flex;flex-direction:column}
 .appbar{flex:none;display:flex;align-items:center;height:calc(55px + env(safe-area-inset-top));padding:env(safe-area-inset-top) 5px 0;background:var(--orange);color:#fff;box-shadow:0 2px 4px #0004;z-index:1}
 .appbar h1{font-size:20px;font-weight:400;margin-left:10px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .round{width:45px;height:45px;border-radius:50%;display:grid;place-items:center}
@@ -23,9 +23,13 @@ svg{display:block;flex:none}
 .logo.missing{background:var(--orange)}
 .brand h2{font-size:24px;line-height:28px;font-weight:500;margin-bottom:15px}
 .brand p{font-size:14px;color:var(--gray)}
-.line-input{display:flex;align-items:center;border-bottom:1px solid var(--gray);margin-bottom:50px;height:40px}
-.line-input input{flex:1;min-width:0;font-size:20px;outline:0}
-.line-input input::placeholder{color:var(--gray)}
+
+/* login fields: the label sits in the field and floats up when it is focused or filled (as in Figma) */
+.line-input{position:relative;display:flex;align-items:flex-end;border-bottom:1px solid var(--gray);margin-bottom:50px;height:40px}
+.line-input input{flex:1;min-width:0;height:26px;font-size:20px;outline:0}
+.line-input label{position:absolute;left:0;bottom:1px;font-size:20px;line-height:24px;color:var(--gray);pointer-events:none;transform-origin:left bottom;transition:transform .2s ease}
+.line-input:focus-within label,.line-input input:not(:placeholder-shown)~label{transform:translateY(-22px) scale(.6)}
+.line-input button{height:26px;display:grid;place-items:center}
 .row{display:flex;justify-content:space-between;align-items:center;font-size:14px}
 .check{display:flex;align-items:center;gap:10px}
 .link{color:var(--blue);font-size:14px}
@@ -63,15 +67,17 @@ svg{display:block;flex:none}
 .search input::placeholder{color:var(--gray)}
 .drops{display:flex;gap:15px}
 .drop{position:relative;flex:1;min-width:0}
-.drop-btn{display:flex;align-items:center;gap:10px;width:100%;height:34px;padding:0 10px}
+.drop-btn{display:flex;align-items:center;gap:10px;width:100%;height:34px;padding:0 10px;transition:background .15s}
 .drop-btn span{flex:1;text-align:left;white-space:nowrap;overflow:hidden}
 .drop.open .drop-btn{background:var(--bg)}
-.drop.open .drop-btn>i:last-child svg{transform:scaleY(-1)}
-.menu{display:none;position:absolute;left:0;right:0;top:34px;z-index:3}
-.drop.open .menu{display:block}
-.menu label{display:flex;align-items:center;gap:10px;padding:5px 10px;min-height:34px;cursor:pointer}
+.drop-btn>i:last-child svg{transition:transform .2s ease}
+.drop.open .drop-btn>i:last-child svg{transform:rotate(180deg)}
+.menu{position:absolute;left:0;right:0;top:34px;z-index:3;opacity:0;visibility:hidden;transform:translateY(-6px);transition:opacity .15s ease,transform .15s ease,visibility 0s .15s}
+.drop.open .menu{opacity:1;visibility:visible;transform:none;transition:opacity .15s ease,transform .15s ease,visibility 0s}
+.menu label{display:flex;align-items:center;gap:10px;padding:5px 10px;min-height:34px;cursor:pointer;transition:background .15s}
+.menu label:active{background:var(--bg)}
 .menu label:first-child{border-bottom:1px solid var(--line)}
-input[type=checkbox]{appearance:none;-webkit-appearance:none;width:24px;height:24px;flex:none;border:1px solid var(--orange);border-radius:5px;cursor:pointer}
+input[type=checkbox]{appearance:none;-webkit-appearance:none;width:24px;height:24px;flex:none;border:1px solid var(--orange);border-radius:5px;cursor:pointer;transition:background-color .15s,border-color .15s}
 input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center/cover}
 
 /* stock summary */
@@ -79,10 +85,10 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .week button{width:34px;height:34px;display:grid;place-items:center}
 .week button:first-child{border-right:1px solid var(--line)}
 .week button:last-child{border-left:1px solid var(--line)}
-.tabs{display:flex;border-bottom:1px solid var(--line)}
+.tabs{position:relative;display:flex;border-bottom:1px solid var(--line)}
 .tabs button{flex:1;padding:10px 4px;line-height:19px;border-bottom:3px solid transparent}
 .tabs button+button{border-left:1px solid var(--line)}
-.tabs button.on{border-bottom-color:var(--orange)}
+.tabs .ink{position:absolute;left:0;bottom:0;width:33.3333%;height:3px;background:var(--orange);transition:transform .25s ease;pointer-events:none}
 .tabs b{display:block;font-size:24px;line-height:28px;font-weight:500;margin:10px 0}
 .chart{padding:15px}
 .chart svg{width:100%;height:auto;margin-top:15px;overflow:visible}
@@ -101,7 +107,7 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .field{display:block;margin-bottom:20px}
 .field>span{display:block;font-size:12px;line-height:14px;color:var(--gray)}
 .field em{color:var(--red);font-style:normal}
-.field input:not([type=checkbox]),.field select{width:100%;height:30px;border-bottom:1px solid var(--gray);border-radius:0;outline:0}
+.field input:not([type=checkbox]),.field select{width:100%;height:30px;border-bottom:1px solid var(--gray);border-radius:0;outline:0;transition:border-color .2s}
 .field input:focus,.field select:focus{border-bottom-color:var(--orange)}
 .actions{display:flex;justify-content:flex-end;gap:20px}
 .danger{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);margin-top:20px;padding:20px 0 10px}
@@ -114,18 +120,28 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .layer.bottom{align-items:flex-end}
 .sheet{width:100%;max-height:100%;overflow-y:auto;background:#fff;padding:15px 0 max(15px,env(safe-area-inset-bottom))}
 .drawer{width:300px;max-width:85%;height:100%;overflow-y:auto;background:#fff;padding-top:env(safe-area-inset-top)}
-.user{display:flex;align-items:center;gap:15px;width:100%;height:85px;padding:0 15px;text-align:left;border-bottom:1px solid var(--line)}
+
+/* drawer: the signed-in user, the account menu and the accordion sections */
+.user{display:flex;align-items:center;gap:15px;width:100%;height:85px;padding:0 15px;text-align:left;border-bottom:1px solid var(--line);transition:background .15s}
 .user div{flex:1}
 .user small{display:block;font-size:16px;color:var(--gray)}
-.nav{display:flex;align-items:center;gap:15px;width:100%;height:75px;padding:0 15px;text-align:left}
+.nav{display:flex;align-items:center;gap:15px;width:100%;height:75px;padding:0 15px;text-align:left;transition:background .2s,box-shadow .2s}
 .nav span{flex:1}
-.nav.open{background:var(--bg)}
-.sub{display:block;width:100%;height:75px;padding-left:54px;text-align:left}
+.user:active,.nav:active,.sub:active{background:var(--bg)}
+.sec.open>.nav{background:var(--bg);box-shadow:inset 3px 0 var(--orange)}
+.chev svg{transition:transform .25s ease}
+.sec.open>.nav .chev svg,.user.open .chev svg{transform:rotate(180deg)}
+.subs{display:grid;grid-template-rows:0fr;transition:grid-template-rows .25s ease}
+.sec.open .subs{grid-template-rows:1fr}
+.subs-in{min-height:0;overflow:hidden;visibility:hidden;transition:visibility 0s .25s}
+.sec.open .subs-in{visibility:visible;transition-delay:0s}
+.sub{display:block;width:100%;height:75px;padding-left:54px;text-align:left;opacity:0;transition:opacity .2s ease,background .15s}
+.sec.open .sub{opacity:1;transition-delay:.05s,0s}
 .sub.on,.sub:hover{background:var(--bg)}
-.account-menu{position:absolute;right:15px;top:60px;width:120px;z-index:2}
-.account-menu button{display:block;width:100%;height:55px}
+.account-menu{position:absolute;right:15px;top:60px;width:120px;z-index:2;opacity:0;visibility:hidden;transform:scale(.92);transform-origin:top right;transition:opacity .15s ease,transform .15s ease,visibility 0s .15s}
+.user.open+.account-menu{opacity:1;visibility:visible;transform:none;transition:opacity .15s ease,transform .15s ease,visibility 0s}
+.account-menu button{display:block;width:100%;height:55px;transition:background .15s}
 .account-menu button:hover{background:var(--bg)}
-.nav.open>i:last-child svg,.user.open>i:last-child svg{transform:scaleY(-1)}
 
 /* scanner */
 .scanner{position:absolute;inset:0;z-index:10;background:#263238;color:#fff;text-align:center}
@@ -165,57 +181,52 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .scan-text,.scanner .manual{background:#263238b3;padding:8px 0}
 .scanner .manual{bottom:0;padding-bottom:max(15px,env(safe-area-inset-bottom))}
 
-/* ---------- animations ---------- */
+/* ---------- animations (modelled on the Figma prototype) ---------- */
 @keyframes fade{from{opacity:0}to{opacity:1}}
-@keyframes fade-up{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+@keyframes fade-out{from{opacity:1}to{opacity:0}}
 @keyframes pop{from{opacity:0;transform:scale(.94)}to{opacity:1;transform:none}}
+@keyframes pop-out{from{opacity:1;transform:none}to{opacity:0;transform:scale(.94)}}
 @keyframes slide-in{from{transform:translateX(-100%)}to{transform:none}}
+@keyframes slide-out{from{transform:none}to{transform:translateX(-100%)}}
 @keyframes slide-up{from{transform:translateY(100%)}to{transform:none}}
+@keyframes slide-down{from{transform:none}to{transform:translateY(100%)}}
 @keyframes drop-down{from{opacity:0;transform:translateY(-120%)}to{opacity:1;transform:none}}
-@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
-@keyframes pulse{0%,100%{transform:scale(1)}50%{transform:scale(1.12)}}
+@keyframes lift{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-120%)}}
+@keyframes toast-color{from{background:#1f6f8bf2}to{background:#1e1e1ed9}}
 @keyframes sweep{from{top:8px}to{top:calc(100% - 10px)}}
 
-/* screen entrance: only while #screen has .enter (set on navigation) */
-#screen.enter .appbar h1{animation:fade .35s ease-out backwards}
-#screen.enter .content>*{animation:fade-up .35s ease-out backwards}
-#screen.enter .content>*:nth-child(2){animation-delay:.06s}
-#screen.enter .content>*:nth-child(3){animation-delay:.12s}
-#screen.enter .content>*:nth-child(4){animation-delay:.18s}
-#screen.enter .content>*:nth-child(n+5){animation-delay:.24s}
-#screen.enter .splash form>*{animation:fade-up .4s ease-out backwards}
-#screen.enter .splash form>*:nth-child(n+2){animation-delay:.08s}
-#screen.enter .splash form>*:nth-child(n+4){animation-delay:.16s}
-.splash.loading .logo{animation:pulse 1s ease-in-out infinite}
+/* screen to screen: the old screen is copied into #ghost and dissolves away over the new one */
+#ghost{position:absolute;inset:0;z-index:20;pointer-events:none;animation:fade-out .3s ease-out forwards}
+#ghost *{animation:none!important}
+#ghost #camera{display:none}
 
-/* stock chart */
-#screen.enter .chart polyline{stroke-dasharray:1;animation:draw 1s .25s ease-out backwards}
-#screen.enter .chart polygon{animation:fade .8s .5s ease-out backwards}
-#screen.enter .chart circle{transform-box:fill-box;transform-origin:center;animation:pop .3s .9s ease-out backwards}
+/* list or chart content that changes inside a screen (tabs, pages, weeks) */
+.swap{animation:fade .25s ease-out}
 
-/* overlays */
-.layer{animation:fade .2s ease-out}
+/* overlays in */
+.layer{animation:fade .25s ease-out}
 .dialog{animation:pop .2s ease-out}
 .sheet{animation:slide-up .25s ease-out}
-.drawer{animation:slide-in .25s ease-out}
-.toast{animation:drop-down .4s cubic-bezier(.2,.8,.2,1)}
+.drawer{animation:slide-in .28s cubic-bezier(.2,.8,.2,1)}
+.toast{animation:drop-down .45s cubic-bezier(.2,.8,.2,1),toast-color .6s ease-out}
 .scanner{animation:fade .2s ease-out}
-.layer.still,.layer.still .drawer{animation:none}
-.drop.open .menu{animation:pop .15s ease-out}
+
+/* overlays out (#layers gets .closing for a moment before it is emptied) */
+#layers.closing{pointer-events:none}
+#layers.closing .layer{animation:fade-out .25s ease-in forwards}
+#layers.closing .drawer{animation:slide-out .25s ease-in forwards}
+#layers.closing .dialog{animation:pop-out .2s ease-in forwards}
+#layers.closing .sheet{animation:slide-down .25s ease-in forwards}
+#layers.closing .toast{animation:lift .28s ease-in forwards}
 
 /* scanner sweep line */
 .frame::after{content:"";position:absolute;left:8px;right:8px;height:2px;background:var(--orange);box-shadow:0 0 8px var(--orange);animation:sweep 1.8s ease-in-out infinite alternate}
 
 /* touch feedback */
-.primary,.text-btn,.round,.pager button,.qty button,.modes button{transition:transform .1s,background .15s,opacity .15s}
+.primary,.text-btn,.round,.pager button,.qty button,.modes button{transition:transform .1s,background .15s,opacity .15s,color .15s,border-color .15s}
 .primary:active,.text-btn:active,.qty button:active{transform:scale(.96)}
 .item{transition:background .15s}
 .swipe .item{transition:transform .2s,background .15s}
 .item:active{background:var(--bg)}
 .tabs button{transition:background .15s}
 .tabs button:active{background:var(--bg)}
-
-/* respect the phone's "reduce motion" setting */
-@media (prefers-reduced-motion:reduce){
-  *,*::before,*::after{animation-duration:.01ms!important;animation-delay:0s!important;animation-iteration-count:1!important;transition-duration:.01ms!important}
-}
