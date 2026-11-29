@@ -1,6 +1,6 @@
 const screen = document.getElementById('screen');
 const layers = document.getElementById('layers');
-const PAGE_SIZE = 5;
+const PAGE_SIZE = 10;
 
 let user = null;          // logged-in demo account
 let view = {};            // search text, filters and page of the current screen
@@ -438,13 +438,11 @@ function syncExpiry() {
 }
 
 function employeeForm() {
-  // Two "Confirm Password" fields are kept because the Figma form has them.
   dialog(`<form data-form="employee">
     ${field('Full Name', 'name', 'placeholder="Dwayne Basterechia"', true)}
     ${field('Username', 'username', 'placeholder="dwaynedaboss"', true)}
     ${field('Email', 'email', 'type="email" placeholder="name@example.com"', true)}
     ${field('Password', 'password', 'type="password" autocomplete="new-password"', true)}
-    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password"', true)}
     ${field('Confirm Password', 'confirm2', 'type="password" autocomplete="new-password"', true)}
     <label class="field"><span>Role <em>*</em></span><select name="role" required><option value="">Role</option><option>Owner</option><option>Staff</option></select></label>
     <p class="error" role="alert"></p>
