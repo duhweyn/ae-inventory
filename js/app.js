@@ -10,6 +10,7 @@ let view = {};            // search text, filters and page of the current screen
 let emailShown = false;
 let timers = [];
 let closeTimer;           // finishes the closing animation of the overlays
+const drawerOpen = new Set();   // drawer sections (reports, items) that stay open when the drawer is closed and reopened
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
@@ -18,6 +19,9 @@ const round = n => Math.round(n * 100) / 100;
 const isOwner = () => user && user.role === 'owner';
 const canEdit = () => isOwner() || !STAFF_READ_ONLY;
 const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
+
+// Flashlight icon for the scanner (added here so icons.js stays unchanged).
+ICONS.flash = '<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M6 2h12v3H6zM6 6.5h12V9l-2 3v10H8V12L6 9zM12 13a1.4 1.4 0 1 0 0 2.8 1.4 1.4 0 0 0 0-2.8z"/></svg>';
 
 // Remove the overlays at once.
 const closeLayers = () => {
@@ -114,6 +118,7 @@ const floatField = (name, type, label, autocomplete, extra = '') =>
 
 function loginScreen() {
   user = null; emailShown = false;
+  drawerOpen.clear();   // a new sign-in starts with the drawer sections closed
   screen.innerHTML = `<div class="splash"><form data-form="login" novalidate>
     ${brand()}
     ${floatField('email', 'email', 'Email', 'username')}
@@ -133,7 +138,6 @@ function loadingScreen() {
 
 function summaryScreen() {
   view.tab = view.tab || 'low';
-  view.week = view.week || 0;
   const groups = {
     low: DB.items.filter(i => flags(i).low || flags(i).out),
     expired: DB.items.filter(i => flags(i).expired || flags(i).expiring),
@@ -142,18 +146,19 @@ function summaryScreen() {
   const tab = (key, label, note, cls) => `<button class="${view.tab === key ? 'on' : ''}" data-act="tab" data-tab="${key}">${label}<b>${groups[key].length}</b><span class="${cls}">${note}</span></button>`;
   const { rows, pager } = paginate(groups[view.tab].filter(i => picked('cats', i.category)));
 
-  const start = date('2026-10-11'); start.setDate(start.getDate() + view.week * 7);
+  // The week selector is display only for now (no database yet), so it always shows the sample week.
+  const start = date('2026-10-11');
   const days = [...Array(7)].map((_, n) => { const d = new Date(start); d.setDate(d.getDate() + n); return d; });
   const label = d => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
-  const values = view.week === 0 ? DB.chart : Array(7).fill(0);
+  const values = DB.chart;
   const x = n => 33 + n * 48, y = v => 132 - v * 31;
   const points = values.map((v, n) => `${x(n)},${y(v)}`).join(' ');
 
   shell('Stock Summary', `
     <div class="card week">
-      <button data-act="week" data-step="-1" aria-label="Previous week"><i style="color:var(--gray)">${ICONS.prev}</i></button>
+      <button disabled tabindex="-1" aria-label="Previous week"><i style="color:var(--gray)">${ICONS.prev}</i></button>
       <span>${label(days[0])} ${days[0].getFullYear()} - ${label(days[6])} ${days[6].getFullYear()}</span>
-      <button data-act="week" data-step="1" aria-label="Next week"><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
+      <button disabled tabindex="-1" aria-label="Next week"><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
     </div>
     ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
     <div class="card">
@@ -306,15 +311,19 @@ function openLayer(html, cls) {
 const dialog = html => openLayer(`<div class="dialog form">${html}</div>`, 'center-layer');
 
 // The drawer is built once. Its sections open and close in place, so they can animate.
+// Which sections are open is remembered in drawerOpen, so they are still open the next time the drawer opens.
 function drawer() {
   const here = location.hash.slice(1);
-  const section = (key, icon, label, links) => `
-    <div class="sec" data-sec="${key}">
-      <button class="nav" data-act="section" data-key="${key}" aria-expanded="false"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
+  const section = (key, icon, label, links) => {
+    const open = drawerOpen.has(key);
+    return `
+    <div class="sec ${open ? 'open' : ''}" data-sec="${key}">
+      <button class="nav" data-act="section" data-key="${key}" aria-expanded="${open}"><i style="color:var(--orange)">${icon}</i><span>${label}</span><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
       <div class="subs"><div class="subs-in">
         ${links.map(([path, text]) => `<button class="sub ${here === path ? 'on' : ''}" data-act="nav" data-path="${path}">${text}</button>`).join('')}
       </div></div>
     </div>`;
+  };
   openLayer(`<nav class="drawer" style="position:relative">
     <button class="user" data-act="section" data-key="user" aria-expanded="false">${ICONS.avatar}<div>${isOwner() ? 'Owner' : 'Staff'}<small>${esc(user.first)}</small></div><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
     <div class="card account-menu"><button data-act="nav" data-path="/account">Account</button><button data-act="nav" data-path="/login">Sign Out</button></div>
@@ -342,15 +351,43 @@ let scanRun = 0;                      // changes whenever the current scan is ca
 let cameraQueue = Promise.resolve();  // starts and stops the camera one step at a time
 let cameraOn = false;
 let onRead = null;
+let torchOn = false;                  // the flashlight is switched off whenever the camera stops
 
 function stopScan() {
   scanRun++;
+  torchOn = false;
   cameraQueue = cameraQueue.then(async () => {
     if (!cameraOn) return;
     cameraOn = false;
     Quagga.offDetected(onRead);
     await Quagga.stop();
   }).catch(console.error);
+}
+
+// The video track of the running camera (it is the one that has the flashlight).
+function cameraTrack() {
+  const video = $('#camera video', layers);
+  const stream = video && video.srcObject;
+  return stream && stream.getVideoTracks ? stream.getVideoTracks()[0] : null;
+}
+const hasTorch = track => !!(track && track.getCapabilities && track.getCapabilities().torch);
+
+async function toggleTorch(button) {
+  const message = $('#scan-message', layers);
+  const track = cameraTrack();
+  if (!hasTorch(track)) {
+    if (message) message.textContent = 'Flashlight is not available on this device or browser.';
+    return;
+  }
+  try {
+    await track.applyConstraints({ advanced: [{ torch: !torchOn }] });
+    torchOn = !torchOn;
+    button.classList.toggle('on', torchOn);
+    button.setAttribute('aria-pressed', torchOn);
+  } catch (error) {
+    console.error(error);
+    if (message) message.textContent = 'Could not switch the flashlight.';
+  }
 }
 
 function startCamera() {
@@ -389,6 +426,9 @@ function startCamera() {
       };
       Quagga.onDetected(onRead);
       Quagga.start();
+      // Dim the flashlight button when this camera has no flashlight (for example on iPhones).
+      const torch = $('.torch', layers);
+      if (torch && !hasTorch(cameraTrack())) torch.classList.add('na');
       say('Point the camera at a barcode');
       done();
     });
@@ -414,6 +454,7 @@ function scanner() {
   layers.innerHTML = `<div class="scanner">
     <div id="camera"></div>
     <button class="close" data-act="close" aria-label="Close">${ICONS.close}</button>
+    <button class="torch" data-act="torch" aria-label="Flashlight" aria-pressed="false">${ICONS.flash}</button>
     <div class="frame"><i></i><i></i><i></i><i></i></div>
     <div class="scan-text"><p id="scan-message" role="status">Point the camera at a barcode</p>
       <button class="text-btn" data-act="sample-scan">Sample scan existing item</button><br>
@@ -512,8 +553,12 @@ const actions = {
   drawer: () => drawer(),
   section(el) {
     // Open or close in place, so the chevron turns and the links slide open.
-    const box = el.dataset.key === 'user' ? el : el.closest('.sec');
-    el.setAttribute('aria-expanded', box.classList.toggle('open'));
+    const key = el.dataset.key;
+    const box = key === 'user' ? el : el.closest('.sec');
+    const open = box.classList.toggle('open');
+    el.setAttribute('aria-expanded', open);
+    // Remember the Reports and Items sections (not the account menu) for the next time the drawer opens.
+    if (key !== 'user') { if (open) drawerOpen.add(key); else drawerOpen.delete(key); }
   },
   // Keep the drawer on screen: the screen change dissolves it together with the old screen.
   nav: el => go(el.dataset.path),
@@ -528,7 +573,6 @@ const actions = {
     el.closest('.drop').classList.toggle('open', open.has(key));
   },
   tab(el) { view.tabFrom = view.tab; view.tab = el.dataset.tab; view.page = 1; view.swap = '.rows'; draw(); },
-  week(el) { view.week += Number(el.dataset.step); view.swap = '.chart svg'; draw(); },
   page(el) { view.page += Number(el.dataset.step); view.swap = '.rows'; draw(); },
   'open-item': el => go('/item/' + el.dataset.id),
   'delete-item'(el) {
@@ -539,6 +583,7 @@ const actions = {
   'category-form': categoryForm,
   'employee-form': employeeForm,
   scan: scanner,
+  torch: toggleTorch,
   'sample-scan'() { stopScan(); adjustPanel(1); },
   'type-barcode'() {
     const code = (prompt('Barcode number') || '').replace(/\D/g, '');
@@ -667,7 +712,7 @@ function draw() {
   routes[name](arg);
   if (oldSearch && $('.search')) { $('.search').replaceWith(oldSearch); oldSearch.querySelector('input').focus(); }
   if ($('.content')) $('.content').scrollTop = top;
-  // Content that changed inside the screen (tab, page, filter, week) fades in.
+  // Content that changed inside the screen (tab, page, filter) fades in.
   if (view.swap) { $$(view.swap, screen).forEach(n => n.classList.add('swap')); view.swap = null; }
 }
 
