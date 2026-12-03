@@ -3,6 +3,7 @@
 A clickable, mobile-first inventory management prototype for AE Coffee & Co., built with plain HTML, CSS and JavaScript. It is a rebuild of the Figma screens, with no build step.
 
 | | |
+|---|---|
 | **Live demo** | https://duhweyn.github.io/ae-inventory/ |
 | **Figma design and prototype** | https://www.figma.com/design/fYAik4Q5YS2YMlGtYDwvoU/AE-INVENTORY-APP |
 
