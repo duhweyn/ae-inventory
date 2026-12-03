@@ -1,0 +1,7 @@
+/* Unit picker in the item form */
+.unit-field .chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chip{height:30px;min-width:40px;padding:0 12px;border:1px solid var(--orange);border-radius:15px;color:var(--orange);font-size:14px;transition:transform .1s,background .15s,color .15s}
+.chip:active{transform:scale(.96)}
+.chip.on{background:var(--orange);color:#fff}
+.unit-field .hint{font-size:12px;line-height:14px;color:var(--gray);margin-top:8px}
+.unit-field input[readonly]{caret-color:transparent}
