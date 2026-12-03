@@ -112,6 +112,92 @@ function paginate(list) {
 }
 const empty = text => `<div class="empty">${text}</div>`;
 
+/* ---------- tap and hold to select (every list) ---------- */
+// A row that can be selected: a hidden checkbox slides in at its left once selecting starts.
+const sRow = (kind, key, inner, ok = true) =>
+  ok ? `<div class="srow" data-sel="${kind}:${esc(key)}" aria-selected="false"><span class="cb" aria-hidden="true"></span>${inner}</div>` : inner;
+
+ICONS.marquee = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/></svg>';
+const NOUNS = { item: ['item', 'items'], category: ['category', 'categories'], audit: ['entry', 'entries'], employee: ['employee', 'employees'] };
+
+function updateBar() {
+  const bar = $('#selbar');
+  if (!bar || !view.sel) return;
+  const n = view.sel.size;
+  $('.count', bar).textContent = `${n} item${n === 1 ? '' : 's'} selected`;
+  $('[data-act=sel-delete]', bar).disabled = n === 0;
+}
+function showBar() {
+  const bar = document.createElement('div');
+  bar.id = 'selbar';
+  bar.setAttribute('role', 'toolbar');
+  bar.setAttribute('aria-label', 'Selection actions');
+  bar.innerHTML = `<div class="count" aria-live="polite"></div><div class="btns">
+    <button data-act="sel-delete" style="--c:var(--red)">${ICONS.trash}<span>DELETE</span></button>
+    <button data-act="sel-all" style="--c:var(--gray)">${ICONS.marquee}<span>SELECT ALL</span></button>
+    <button data-act="sel-cancel" style="--c:var(--gray)">${ICONS.close}<span>CANCEL</span></button></div>`;
+  phone.append(bar);
+  phone.classList.add('selecting');
+  updateBar();
+  void bar.offsetWidth;            // so the bar slides up instead of appearing
+  bar.classList.add('show');
+}
+function startSelect(row) {
+  view.sel = new Set([row.dataset.sel]);
+  $('.content').classList.add('selecting');
+  row.classList.add('checked');
+  row.setAttribute('aria-selected', 'true');
+  showBar();
+}
+function endSelect(instant) {
+  view.sel = undefined;
+  phone.classList.remove('selecting');
+  const content = $('.content');
+  if (content) content.classList.remove('selecting');
+  $$('.srow.checked').forEach(r => { r.classList.remove('checked'); r.setAttribute('aria-selected', 'false'); });
+  const bar = $('#selbar');
+  if (!bar) return;
+  bar.removeAttribute('id');
+  if (instant) return bar.remove();
+  bar.classList.remove('show');
+  setTimeout(() => bar.remove(), 320);
+}
+function toggleRow(row) {
+  const on = !view.sel.has(row.dataset.sel);
+  if (on) view.sel.add(row.dataset.sel); else view.sel.delete(row.dataset.sel);
+  row.classList.toggle('checked', on);
+  row.setAttribute('aria-selected', on);
+  updateBar();
+}
+// Redrawing a screen (page, filter, search) keeps the selection.
+function applySel() {
+  const content = $('.content');
+  if (!view.sel || !content) return;
+  content.classList.add('selecting');
+  $$('.srow', content).forEach(r => { const on = view.sel.has(r.dataset.sel); r.classList.toggle('checked', on); r.setAttribute('aria-selected', on); });
+  updateBar();
+}
+function deleteSelected() {
+  if (!view.sel || !view.sel.size) return;
+  const keys = [...view.sel];
+  const kind = keys[0].split(':')[0];
+  const ids = keys.map(k => k.slice(kind.length + 1));
+  const noun = NOUNS[kind][ids.length === 1 ? 0 : 1];
+  if (!confirm(`Delete ${ids.length === 1 ? 'this' : ids.length} ${noun}?`)) return;
+  const skipped = [];
+  if (kind === 'item') ids.forEach(id => DB.removeItem(id, user.first));
+  else if (kind === 'audit') DB.removeAudit(ids);
+  else if (kind === 'category') ids.forEach(c => DB.items.some(i => i.category === c) ? skipped.push(`${c} (still has items)`) : DB.removeCategory(c));
+  else if (kind === 'employee') ids.forEach(u => {
+    const e = DB.employees.find(x => x.username === u);
+    if (e.name.split(' ')[0] === user.first) skipped.push(`${e.name} (your own account)`); else DB.removeEmployee(u);
+  });
+  endSelect();
+  view.swap = '.rows';
+  draw();
+  if (skipped.length) alert('Not deleted: ' + skipped.join(', ') + '.');
+}
+
 /* ---------- screens ---------- */
 const floatField = (name, type, label, autocomplete, extra = '') =>
   `<div class="line-input"><input id="f-${name}" name="${name}" type="${type}" placeholder=" " autocomplete="${autocomplete}"><label for="f-${name}">${label}</label>${extra}</div>`;
@@ -144,7 +230,8 @@ function summaryScreen() {
     ok: DB.items.filter(i => statusNames(i)[0] === 'In Stock')
   };
   const tab = (key, label, note, cls) => `<button class="${view.tab === key ? 'on' : ''}" data-act="tab" data-tab="${key}">${label}<b>${groups[key].length}</b><span class="${cls}">${note}</span></button>`;
-  const { rows, pager } = paginate(groups[view.tab].filter(i => picked('cats', i.category)));
+  const shown = groups[view.tab].filter(i => picked('cats', i.category));
+  const { rows, pager } = paginate(shown);
 
   // The week selector is display only for now (no database yet), so it always shows the sample week.
   const start = date('2026-10-11');
@@ -168,8 +255,8 @@ function summaryScreen() {
         ${tab('ok', 'In Stock', '+1 this week', 'accent')}
         <i class="ink" style="transform:translateX(${TABS.indexOf(view.tab) * 100}%)"></i>
       </div>
-      <div class="rows">${rows.map(i => `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
-        <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></div>`).join('') || empty('No items')}</div>
+      <div class="rows">${rows.map(i => sRow('item', i.id, `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
+        <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></div>`, false)).join('') || empty('No items')}</div>
       ${pager}
     </div>
     <div class="card chart">Stock changes
@@ -211,10 +298,9 @@ function itemsScreen() {
   const row = i => {
     const main = `<button class="item" data-act="open-item" data-id="${i.id}"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
       <div class="end">${amount(i)}${statusHtml(i)}</div></button>`;
-    return canEdit()
-      ? `<div class="swipe" data-id="${i.id}"><button class="trash" data-act="delete-item" data-id="${i.id}" aria-label="Delete ${esc(i.name)}" style="color:#fff">${ICONS.trash}</button>${main}</div>`
-      : main;
+    return sRow('item', i.id, main, canEdit());
   };
+  view.keys = canEdit() ? list.map(i => 'item:' + i.id) : [];
   shell('All Items', `
     ${searchBox()}
     <div class="drops">
@@ -235,6 +321,7 @@ function itemScreen(id) {
   const kv = (k, v, cls = '') => `<div class="kv ${cls}"><span>${k}</span><span>${esc(v)}</span></div>`;
   const status = statusNames(i).join(' / ');
   const changes = DB.audit.filter(a => a.item === i.name).slice(0, 3);
+  view.keys = isOwner() ? changes.map(a => 'audit:' + a.id) : [];
   shell(i.name, `
     <div class="card">
       <div class="stock">Current Stock<strong>${amount(i)}</strong><p class="${status === 'In Stock' ? 'accent' : 'bad'}">${status}</p></div>
@@ -246,18 +333,20 @@ function itemScreen(id) {
       ${canEdit() ? `<div class="kv"><button class="text-btn" data-act="item-form" data-id="${i.id}">Edit</button></div>` : ''}
     </div>
     <div class="card"><h3>Recent changes</h3><div class="rows">
-      ${changes.map(a => `<div class="item"><div>${esc(a.reason)}<small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
-        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`).join('') || empty('No changes yet')}
+      ${changes.map(a => sRow('audit', a.id, `<div class="item"><div>${esc(a.reason)}<small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
+        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`, isOwner())).join('') || empty('No changes yet')}
     </div></div>`);
 }
 
 function categoriesScreen() {
-  const { rows, pager } = paginate(DB.categories.filter(matches));
+  const list = DB.categories.filter(matches);
+  view.keys = canEdit() ? list.map(c => 'category:' + c) : [];
+  const { rows, pager } = paginate(list);
   shell('Categories', `
     ${searchBox()}
     <div class="card"><div class="rows">
       ${canEdit() ? '<div class="addrow"><button class="text-btn" data-act="category-form">Add category</button></div>' : ''}
-      ${rows.map(c => { const n = DB.items.filter(i => i.category === c).length; return `<div class="item slim"><span>${esc(c)}</span><span>${n} item${n === 1 ? '' : 's'}</span></div>`; }).join('') || empty('No categories found')}
+      ${rows.map(c => { const n = DB.items.filter(i => i.category === c).length; return sRow('category', c, `<div class="item slim"><span>${esc(c)}</span><span>${n} item${n === 1 ? '' : 's'}</span></div>`, canEdit()); }).join('') || empty('No categories found')}
     </div>${pager}</div>`);
 }
 
@@ -265,21 +354,23 @@ function auditScreen() {
   const names = DB.employees.map(e => e.name);
   const list = DB.audit.filter(a => matches(`${a.item} ${a.reason} ${a.who}`) &&
     (!(view.people || []).length || view.people.some(n => n.split(' ')[0] === a.who)));
+  view.keys = list.map(a => 'audit:' + a.id);
   const { rows, pager } = paginate(list);
   shell('Audit Trail', `
     ${searchBox()}
     ${dropdown('people', ICONS.person, 'Employees', 'All Employees', names)}
     <div class="card"><div class="rows">
-      ${rows.map(a => `<div class="item"><div>${esc(a.item)}<small>${esc(a.reason)}</small><small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
-        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`).join('') || empty('No entries found')}
+      ${rows.map(a => sRow('audit', a.id, `<div class="item"><div>${esc(a.item)}<small>${esc(a.reason)}</small><small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
+        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`)).join('') || empty('No entries found')}
     </div>${pager}</div>`);
 }
 
 function employeesScreen() {
+  view.keys = DB.employees.map(e => 'employee:' + e.username);
   const { rows, pager } = paginate(DB.employees);
   shell('Employees', `<div class="card"><div class="rows">
     <div class="addrow"><button class="text-btn" data-act="employee-form">Add employee</button></div>
-    ${rows.map(e => `<div class="item"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end">${esc(e.role)}</div></div>`).join('')}
+    ${rows.map(e => sRow('employee', e.username, `<div class="item"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end">${esc(e.role)}</div></div>`)).join('')}
   </div>${pager}</div>`);
 }
 
@@ -575,10 +666,12 @@ const actions = {
   tab(el) { view.tabFrom = view.tab; view.tab = el.dataset.tab; view.page = 1; view.swap = '.rows'; draw(); },
   page(el) { view.page += Number(el.dataset.step); view.swap = '.rows'; draw(); },
   'open-item': el => go('/item/' + el.dataset.id),
-  'delete-item'(el) {
-    const item = DB.item(el.dataset.id);
-    if (confirm(`Delete ${item.name}?`)) { DB.removeItem(item.id, user.first); draw(); }
+  'sel-delete': deleteSelected,
+  'sel-all'() {
+    view.sel = new Set(view.keys);
+    applySel();
   },
+  'sel-cancel': () => endSelect(),
   'item-form': el => itemForm(el.dataset.id),
   'category-form': categoryForm,
   'employee-form': employeeForm,
@@ -648,22 +741,31 @@ const submits = {
   }
 };
 
-let swipe = null, swiped = false;
+// Tap and hold a row for about half a second to start selecting.
+let press = null, swallow = false;
+const cancelPress = () => { if (press) clearTimeout(press.t); press = null; };
 document.addEventListener('pointerdown', e => {
-  swiped = false;
-  const row = e.target.closest('.swipe');
-  swipe = row ? { row, x: e.clientX } : null;
+  swallow = false; cancelPress();
+  const row = e.target.closest('.srow');
+  if (!row || view.sel || e.button > 0) return;
+  press = { x: e.clientX, y: e.clientY, t: setTimeout(() => {
+    press = null; swallow = true;                 // the tap that follows the hold must not open the row
+    if (navigator.vibrate) navigator.vibrate(30);
+    startSelect(row);
+  }, 450) };
 });
 document.addEventListener('pointermove', e => {
-  if (!swipe) return;
-  const dx = e.clientX - swipe.x;
-  if (Math.abs(dx) > 30) { swipe.row.classList.toggle('open', dx < 0); swiped = true; }
+  if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > 10) cancelPress();
 });
-document.addEventListener('pointerup', () => { swipe = null; });
+document.addEventListener('pointerup', cancelPress);
+document.addEventListener('pointercancel', cancelPress);
+document.addEventListener('contextmenu', e => { if (e.target.closest('.srow')) e.preventDefault(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && view.sel) endSelect(); });
 document.addEventListener('dragstart', e => e.preventDefault());
 
 document.addEventListener('click', e => {
-  if (swiped) { swiped = false; return; }     // a swipe is not a tap
+  if (swallow) { swallow = false; return; }
+  if (view.sel) { const row = e.target.closest('.srow'); if (row) return toggleRow(row); }
   if (e.target.matches('[data-backdrop]')) return dismissLayers();
   const el = e.target.closest('[data-act]');
   if ((view.open || []).length && !e.target.closest('.drop')) { view.open = []; $$('.drop').forEach(d => d.classList.remove('open')); }
@@ -713,6 +815,7 @@ function draw() {
   if (oldSearch && $('.search')) { $('.search').replaceWith(oldSearch); oldSearch.querySelector('input').focus(); }
   if ($('.content')) $('.content').scrollTop = top;
   // Content that changed inside the screen (tab, page, filter) fades in.
+  applySel();
   if (view.swap) { $$(view.swap, screen).forEach(n => n.classList.add('swap')); view.swap = null; }
 }
 
@@ -741,6 +844,7 @@ function render() {
   const snap = snapshot();
   timers.forEach(clearTimeout); timers = [];
   closeLayers();
+  endSelect(true);
   view = {};
   if (!routes[name]) return go('/login');
   if (name !== 'login' && !user) return go('/login');           // reload or direct link

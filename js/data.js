@@ -18,9 +18,9 @@ const DB = {
     { id: 5, name: 'Muffins', category: 'Pastries', stock: 6, unit: 'pcs', reorder: 4, expiry: '2026-10-16', barcode: '4800010000059', updated: '2026-10-15' }
   ],
   audit: [
-    { item: 'Fresh Milk', reason: 'Restock', who: 'Nicole', date: '2026-10-15', from: 10, to: 12, unit: 'L' },
-    { item: 'Vanilla Syrup', reason: 'Reorder Level', who: 'Dwayne', date: '2026-10-15', from: 1, to: 2, unit: '' },
-    { item: 'Vanilla Syrup', reason: 'Waste', who: 'Anthony', date: '2026-10-15', from: 10, to: 8, unit: 'pcs' }
+    { id: 1, item: 'Fresh Milk', reason: 'Restock', who: 'Nicole', date: '2026-10-15', from: 10, to: 12, unit: 'L' },
+    { id: 2, item: 'Vanilla Syrup', reason: 'Reorder Level', who: 'Dwayne', date: '2026-10-15', from: 1, to: 2, unit: '' },
+    { id: 3, item: 'Vanilla Syrup', reason: 'Waste', who: 'Anthony', date: '2026-10-15', from: 10, to: 8, unit: 'pcs' }
   ],
   employees: [
     { name: 'Dwayne Basterechia', username: 'dwaynedaboss', role: 'Owner' },
@@ -36,7 +36,7 @@ const DB = {
 
   item(id) { return this.items.find(i => i.id === Number(id)); },
   log(item, reason, from, to, who, unit = item.unit) {
-    this.audit.unshift({ item: item.name, reason, who, date: TODAY, from, to, unit });
+    this.audit.unshift({ id: Math.max(0, ...this.audit.map(a => a.id)) + 1, item: item.name, reason, who, date: TODAY, from, to, unit });
   },
   saveItem(id, values, who) {
     const old = id && this.item(id);
@@ -63,5 +63,8 @@ const DB = {
     const item = this.item(id);
     this.log(item, 'Deleted item', item.stock, 0, who);
     this.items = this.items.filter(i => i !== item);
-  }
+  },
+  removeAudit(ids) { this.audit = this.audit.filter(a => !ids.map(Number).includes(a.id)); },
+  removeCategory(name) { this.categories = this.categories.filter(c => c !== name); },
+  removeEmployee(username) { this.employees = this.employees.filter(e => e.username !== username); }
 };
