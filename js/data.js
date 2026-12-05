@@ -1,70 +1,134 @@
-/* In-memory sample data matching the Figma screens. Reloading the page resets it.
-   Every read and write goes through DB, so this is the file to replace with Supabase. */
+/* Your business's data, kept in Supabase (loaded after supabase.js, before app.js).
+   DB holds a copy of the signed-in business's categories, items, audit trail and employees, so the screens can read it
+   straight away. DB.load() fills it at sign-in, and every change is saved to Supabase first, then the copy is reloaded.
+   The database's access rules decide what each person can see and change: staff get an empty audit trail and employee list. */
 
-// Fixed "today" so statuses match the Figma screens (week of 11-17 Oct 2026).
-const TODAY = '2026-10-17';
-// false = staff screens look exactly like the Figma "Staff" page.
-// true  = hide add / edit / delete from staff, as the paper's scope describes.
-const STAFF_READ_ONLY = false;
+// Today's date in this device's time zone, as YYYY-MM-DD.
+const localIso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const todayIso = () => localIso(new Date());
+const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila'; } catch { return 'Asia/Manila'; } })();
 
 const DB = {
-  categories: ['Dairy', 'Coffee', 'Syrups', 'Powders', 'Pastries'],
-  // Fresh Milk comes from Figma. Reorder level, expiry and barcode of the others are made-up samples.
-  items: [
-    { id: 1, name: 'Fresh Milk', category: 'Dairy', stock: 3, unit: 'L', reorder: 5, expiry: '2026-10-20', barcode: '4800010000011', updated: '2026-10-15' },
-    { id: 2, name: 'Espresso Beans', category: 'Coffee', stock: 3.5, unit: 'kg', reorder: 2, expiry: '2027-03-01', barcode: '4800010000028', updated: '2026-10-14' },
-    { id: 3, name: 'Vanilla Syrup', category: 'Syrups', stock: 1, unit: 'btl', reorder: 2, expiry: '2027-01-15', barcode: '4800010000035', updated: '2026-10-15' },
-    { id: 4, name: 'Matcha Powder', category: 'Powders', stock: 0, unit: 'kg', reorder: 1, expiry: '2027-02-10', barcode: '4800010000042', updated: '2026-10-13' },
-    { id: 5, name: 'Muffins', category: 'Pastries', stock: 6, unit: 'pcs', reorder: 4, expiry: '2026-10-16', barcode: '4800010000059', updated: '2026-10-15' }
-  ],
-  audit: [
-    { id: 1, item: 'Fresh Milk', reason: 'Restock', who: 'Nicole', date: '2026-10-15', from: 10, to: 12, unit: 'L' },
-    { id: 2, item: 'Vanilla Syrup', reason: 'Reorder Level', who: 'Dwayne', date: '2026-10-15', from: 1, to: 2, unit: '' },
-    { id: 3, item: 'Vanilla Syrup', reason: 'Waste', who: 'Anthony', date: '2026-10-15', from: 10, to: 8, unit: 'pcs' }
-  ],
-  employees: [
-    { name: 'Dwayne Basterechia', username: 'dwaynedaboss', role: 'Owner' },
-    { name: 'Nicole Mengote', username: 'little_ari', role: 'Staff' },
-    { name: 'Anthony Quibral', username: 'tone_sakalam', role: 'Staff - Inactive' }
-  ],
-  // Demo logins. Replace with Supabase Auth. Any non-empty password is accepted.
-  accounts: {
-    'owner@demo.com': { role: 'owner', first: 'Dwayne', business: 'Store ni Boss D', email: 'owner@demo.com' },
-    'staff@demo.com': { role: 'staff', first: 'Nicole', business: 'Store ni Boss D', email: 'staff@demo.com' }
+  categories: [],   // names, A to Z
+  categoryIds: {},  // name -> id
+  items: [],        // { id, name, category, categoryId, stock, unit, reorder, expiry, barcode, updated }
+  audit: [],        // { id, itemId, item, reason, note, who, date, from, to, unit }, newest first
+  employees: [],    // { id, name, username, role, active }
+  chart: [],        // { day, changes } for the last 7 days, oldest first
+
+  reset() {
+    this.categories = []; this.categoryIds = {}; this.items = []; this.audit = []; this.employees = []; this.chart = [];
   },
-  chart: [0, 0, 0, 2, 2, 3, 1],
+
+  // Reads everything for the signed-in business. Throws when Supabase answers with an error.
+  async load() {
+    const check = ({ data, error }) => { if (error) throw error; return data || []; };
+    const [cats, items, audit, people, chart] = await Promise.all([
+      sb.from('categories').select('id, name').order('name').then(check),
+      sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, updated_at, category_id').order('name').then(check),
+      sb.from('stock_changes').select('id, item_id, item_name, reason, note, from_qty, to_qty, unit, created_at, profiles(full_name)')
+        .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
+      sb.from('profiles').select('id, full_name, username, role, active').order('full_name').then(check),
+      sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
+    ]);
+    const catName = {};
+    cats.forEach(c => { catName[c.id] = c.name; });
+    this.categories = cats.map(c => c.name);
+    this.categoryIds = Object.fromEntries(cats.map(c => [c.name, c.id]));
+    this.items = items.map(i => ({
+      id: i.id, name: i.name, category: catName[i.category_id] || '', categoryId: i.category_id,
+      stock: Number(i.stock), unit: i.unit, reorder: Number(i.reorder_level),
+      expiry: i.expiry || '', barcode: i.barcode || '', updated: localIso(new Date(i.updated_at))
+    }));
+    const nameNow = Object.fromEntries(this.items.map(i => [i.id, i.name]));
+    this.audit = audit.map(a => ({
+      id: a.id, itemId: a.item_id, item: nameNow[a.item_id] || a.item_name, reason: a.reason, note: a.note || '',
+      who: a.profiles ? a.profiles.full_name.split(/\s+/)[0] : 'Former employee',
+      date: localIso(new Date(a.created_at)), from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit
+    }));
+    // Staff can read only their own profile, so the list stays empty for them (the Employees screen is owner-only).
+    this.employees = isOwner() ? people.map(p => ({
+      id: p.id, name: p.full_name, username: p.username, active: p.active,
+      role: p.role === 'owner' ? 'Owner' : p.active ? 'Staff' : 'Staff - Inactive'
+    })) : [];
+    this.chart = chart.map(c => ({ day: c.day, changes: c.changes }));
+  },
 
   item(id) { return this.items.find(i => i.id === Number(id)); },
-  log(item, reason, from, to, who, unit = item.unit) {
-    this.audit.unshift({ id: Math.max(0, ...this.audit.map(a => a.id)) + 1, item: item.name, reason, who, date: TODAY, from, to, unit });
+
+  // An update or delete that the access rules block changes nothing and returns no error, so the rows are counted.
+  async changed(query) {
+    const { data, error } = await query.select('id');
+    if (error) throw error;
+    if (!data || !data.length) throw Object.assign(new Error('Not saved: you do not have permission, or it was already removed.'), { code: 'none' });
+    return data;
   },
-  saveItem(id, values, who) {
+
+  // Adds or edits an item. A stock change goes through adjust_stock, so it is logged in the audit trail.
+  async saveItem(id, values) {
     const old = id && this.item(id);
-    if (!old) {
-      const item = { id: Math.max(0, ...this.items.map(i => i.id)) + 1, ...values, updated: TODAY };
-      this.items.push(item);
-      this.log(item, 'Added item', 0, item.stock, who);
-      return;
+    const categoryId = this.categoryIds[values.category];
+    if (!categoryId) throw new Error('Pick a category.');
+    const row = {
+      name: values.name, category_id: categoryId, unit: values.unit, reorder_level: values.reorder,
+      expiry: values.expiry || null, barcode: values.barcode || null, updated_at: new Date().toISOString()
+    };
+    if (old) {
+      await this.changed(sb.from('items').update(row).eq('id', old.id));
+      if (old.stock !== values.stock) await this.adjust(old.id, values.stock, 'Edit', '', false);
+    } else {
+      const { data, error } = await sb.from('items').insert({ ...row, business_id: user.businessId, stock: 0 }).select('id').single();
+      if (error) throw error;
+      if (values.stock > 0) await this.adjust(data.id, values.stock, 'Added item', '', false);
     }
-    const before = { ...old };
-    Object.assign(old, values, { updated: TODAY });
-    this.audit.forEach(a => { if (a.item === before.name) a.item = old.name; });
-    if (before.stock !== old.stock) this.log(old, 'Edit', before.stock, old.stock, who);
-    if (before.reorder !== old.reorder) this.log(old, 'Reorder Level', before.reorder, old.reorder, who, '');
+    await this.load();
   },
-  adjust(id, newStock, reason, note, who) {
-    const item = this.item(id);
-    this.log(item, reason, item.stock, newStock, who);
-    this.audit[0].note = note;
-    item.stock = newStock;
-    item.updated = TODAY;
+
+  // Sets the stock and logs the change (who, when, from, to) in one step.
+  async adjust(id, newStock, reason, note, reload = true) {
+    const { error } = await sb.rpc('adjust_stock', { p_item_id: Number(id), p_new_stock: newStock, p_reason: reason, p_note: note || null });
+    if (error) throw error;
+    if (reload) await this.load();
   },
-  removeItem(id, who) {
-    const item = this.item(id);
-    this.log(item, 'Deleted item', item.stock, 0, who);
-    this.items = this.items.filter(i => i !== item);
+
+  async removeItems(ids) {
+    await this.changed(sb.from('items').delete().in('id', ids.map(Number)));
+    await this.load();
   },
-  removeAudit(ids) { this.audit = this.audit.filter(a => !ids.map(Number).includes(a.id)); },
-  removeCategory(name) { this.categories = this.categories.filter(c => c !== name); },
-  removeEmployee(username) { this.employees = this.employees.filter(e => e.username !== username); }
+
+  async removeAudit(ids) {
+    await this.changed(sb.from('stock_changes').delete().in('id', ids.map(Number)));
+    await this.load();
+  },
+
+  async addCategory(name) {
+    const { error } = await sb.from('categories').insert({ business_id: user.businessId, name });
+    if (error) throw error;
+    await this.load();
+  },
+
+  async removeCategories(names) {
+    const ids = names.map(n => this.categoryIds[n]).filter(Boolean);
+    await this.changed(sb.from('categories').delete().in('id', ids));
+    await this.load();
+  },
+
+  async renameBusiness(name) {
+    await this.changed(sb.from('businesses').update({ name }).eq('id', user.businessId));
+    user.business = name;
+  }
 };
+
+// Supabase error -> a sentence for the screen.
+function dbMessage(error) {
+  const text = (error && error.message) || String(error);
+  if (error && error.code === '23505') {
+    if (/barcode/.test(text)) return 'Another item already uses this barcode.';
+    if (/categories/.test(text)) return 'A category with this name already exists.';
+    return 'This already exists.';
+  }
+  if (error && error.code === '23503') return 'This is still in use, so it cannot be deleted.';
+  if (error && error.code === '42501') return 'You do not have permission to do this.';
+  if (/failed to fetch|network|load failed/i.test(text)) return 'Could not reach the server. Check your internet connection and try again.';
+  return text;
+}

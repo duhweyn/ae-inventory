@@ -36,6 +36,12 @@
   }
 
   itemForm = function (id, barcode) {
+    // Every item needs a category, so a new business adds one first.
+    if (!DB.categories.length) {
+      dialog(`<p>Add a category first, for example Dairy or Coffee. Every item belongs to one.</p>
+        <div class="actions"><button class="text-btn" data-act="nav" data-path="/categories">Go to Categories</button><button type="button" class="text-btn gray" data-act="close">Cancel</button></div>`);
+      return;
+    }
     const i = id ? DB.item(id) : null;
     const val = (key, sample) => i ? `value="${esc(i[key])}"` : `placeholder="${sample}"`;
     const typed = isOwner();   // staff choose from the chips only

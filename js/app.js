@@ -2,10 +2,10 @@ const screen = document.getElementById('screen');
 const layers = document.getElementById('layers');
 const phone = document.getElementById('phone');
 const PAGE_SIZE = 10;
-const TOAST_MS = 4500;    // how long the sample email notification stays before it lifts away
+const TOAST_MS = 4500;    // how long the stock alert notification stays before it lifts away
 const TABS = ['low', 'expired', 'ok'];
 
-let user = null;          // logged-in demo account
+let user = null;          // signed-in account (set by auth.js)
 let view = {};            // search text, filters and page of the current screen
 let emailShown = false;
 let timers = [];
@@ -17,7 +17,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const round = n => Math.round(n * 100) / 100;
 const isOwner = () => user && user.role === 'owner';
-const canEdit = () => isOwner() || !STAFF_READ_ONLY;
+const canEdit = () => isOwner() || !!(user && user.staffCanEdit);   // the owner's setting, stored with the business
 const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
 
 // Flashlight icon for the scanner (added here so icons.js stays unchanged).
@@ -43,7 +43,7 @@ const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 
 const date = iso => new Date(iso + 'T00:00:00');
 const longDate = iso => iso ? `${date(iso).getDate()} ${MONTHS[date(iso).getMonth()]}, ${date(iso).getFullYear()}` : 'No expiry date';
 const shortDate = iso => `${MONTHS[date(iso).getMonth()].slice(0, 3)} ${date(iso).getDate()}`;
-const daysLeft = item => item.expiry ? Math.round((date(item.expiry) - date(TODAY)) / 864e5) : Infinity;
+const daysLeft = item => item.expiry ? Math.round((date(item.expiry) - date(todayIso())) / 864e5) : Infinity;
 
 function flags(item) {
   const left = daysLeft(item);
@@ -177,25 +177,51 @@ function applySel() {
   $$('.srow', content).forEach(r => { const on = view.sel.has(r.dataset.sel); r.classList.toggle('checked', on); r.setAttribute('aria-selected', on); });
   updateBar();
 }
-function deleteSelected() {
+async function deleteSelected() {
   if (!view.sel || !view.sel.size) return;
   const keys = [...view.sel];
   const kind = keys[0].split(':')[0];
   const ids = keys.map(k => k.slice(kind.length + 1));
   const noun = NOUNS[kind][ids.length === 1 ? 0 : 1];
+  if (kind === 'employee') return alert('Removing employees will be connected to the database in a later step.');
   if (!confirm(`Delete ${ids.length === 1 ? 'this' : ids.length} ${noun}?`)) return;
   const skipped = [];
-  if (kind === 'item') ids.forEach(id => DB.removeItem(id, user.first));
-  else if (kind === 'audit') DB.removeAudit(ids);
-  else if (kind === 'category') ids.forEach(c => DB.items.some(i => i.category === c) ? skipped.push(`${c} (still has items)`) : DB.removeCategory(c));
-  else if (kind === 'employee') ids.forEach(u => {
-    const e = DB.employees.find(x => x.username === u);
-    if (e.name.split(' ')[0] === user.first) skipped.push(`${e.name} (your own account)`); else DB.removeEmployee(u);
-  });
+  let todo = ids;
+  if (kind === 'category') todo = ids.filter(c => DB.items.some(i => i.category === c) ? !skipped.push(`${c} (still has items)`) : true);
+  const bar = $('#selbar');
+  if (bar) $$('button', bar).forEach(b => { b.disabled = true; });
+  try {
+    if (todo.length && kind === 'item') await DB.removeItems(todo);
+    else if (todo.length && kind === 'audit') await DB.removeAudit(todo);
+    else if (todo.length && kind === 'category') await DB.removeCategories(todo);
+  } catch (error) {
+    console.error(error);
+    if (bar) $$('button', bar).forEach(b => { b.disabled = false; });
+    updateBar();
+    return alert('Not deleted. ' + dbMessage(error));
+  }
   endSelect();
   view.swap = '.rows';
   draw();
   if (skipped.length) alert('Not deleted: ' + skipped.join(', ') + '.');
+}
+
+// Runs a save. While it runs, the form's buttons are disabled; a failure is shown in the form's message line.
+async function saving(form, task) {
+  const buttons = $$('button', form);
+  const message = $('.error', form);
+  buttons.forEach(b => { b.disabled = true; });
+  if (message) message.textContent = '';
+  try {
+    await task();
+    return true;
+  } catch (error) {
+    console.error(error);
+    if (message) message.textContent = dbMessage(error); else alert(dbMessage(error));
+    return false;
+  } finally {
+    buttons.forEach(b => { b.disabled = false; });
+  }
 }
 
 /* ---------- screens ---------- */
@@ -233,12 +259,17 @@ function summaryScreen() {
   const shown = groups[view.tab].filter(i => picked('cats', i.category));
   const { rows, pager } = paginate(shown);
 
-  // The week selector is display only for now (no database yet), so it always shows the sample week.
-  const start = date('2026-10-11');
+  // The last 7 days, ending today. The week arrows are display only for now.
+  const start = date(todayIso());
+  start.setDate(start.getDate() - 6);
   const days = [...Array(7)].map((_, n) => { const d = new Date(start); d.setDate(d.getDate() + n); return d; });
   const label = d => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
-  const values = DB.chart;
-  const x = n => 33 + n * 48, y = v => 132 - v * 31;
+  const counts = Object.fromEntries(DB.chart.map(c => [c.day, c.changes]));
+  const values = days.map(d => counts[localIso(d)] || 0);
+  // The scale grows with the busiest day: 0-4, 0-8, 0-12 ...
+  const top = Math.max(4, Math.ceil(Math.max(...values) / 4) * 4);
+  const ticks = [4, 3, 2, 1, 0].map(k => k * top / 4);
+  const x = n => 33 + n * 48, y = v => 132 - v * 124 / top;
   const points = values.map((v, n) => `${x(n)},${y(v)}`).join(' ');
 
   shell('Stock Summary', `
@@ -252,7 +283,7 @@ function summaryScreen() {
       <div class="tabs">
         ${tab('low', 'Low Stock', `${DB.items.filter(i => flags(i).out).length} out of stock`, 'bad')}
         ${tab('expired', 'Expired', `${DB.items.filter(i => flags(i).expiring).length} expiring`, 'bad')}
-        ${tab('ok', 'In Stock', '+1 this week', 'accent')}
+        ${tab('ok', 'In Stock', `of ${DB.items.length} item${DB.items.length === 1 ? '' : 's'}`, 'accent')}
         <i class="ink" style="transform:translateX(${TABS.indexOf(view.tab) * 100}%)"></i>
       </div>
       <div class="rows">${rows.map(i => sRow('item', i.id, `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
@@ -262,7 +293,7 @@ function summaryScreen() {
     <div class="card chart">Stock changes
       <svg viewBox="0 0 340 185" role="img" aria-label="Stock changes per day">
         <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d27d2d" stop-opacity=".45"/><stop offset="1" stop-color="#d27d2d" stop-opacity="0"/></linearGradient></defs>
-        ${[4, 3, 2, 1, 0].map(v => `<text x="0" y="${y(v) + 4}">${v}</text><line x1="20" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#bbb"/>`).join('')}
+        ${ticks.map(v => `<text x="0" y="${y(v) + 4}">${v}</text><line x1="20" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#bbb"/>`).join('')}
         <polygon points="${x(0)},132 ${points} ${x(6)},132" fill="url(#fade)"/>
         <polyline points="${points}" pathLength="1" fill="none" stroke="#d27d2d"/>
         ${values.map((v, n) => `<circle cx="${x(n)}" cy="${y(v)}" r="6" fill="#fff" stroke="#d27d2d"/>`).join('')}
@@ -281,8 +312,8 @@ function summaryScreen() {
   }
   view.tabFrom = null;
 
-  // Sample email notification, shown once after login (as in Figma).
-  if (!emailShown) {
+  // Email-style notification listing the items that need attention, shown once after login (as in Figma).
+  if (!emailShown && alertLines().length) {
     timers.push(setTimeout(() => {
       if (layers.innerHTML) return;
       emailShown = true;
@@ -320,7 +351,7 @@ function itemScreen(id) {
   if (!i) return go('/items');
   const kv = (k, v, cls = '') => `<div class="kv ${cls}"><span>${k}</span><span>${esc(v)}</span></div>`;
   const status = statusNames(i).join(' / ');
-  const changes = DB.audit.filter(a => a.item === i.name).slice(0, 3);
+  const changes = DB.audit.filter(a => a.itemId === i.id).slice(0, 3);
   view.keys = isOwner() ? changes.map(a => 'audit:' + a.id) : [];
   shell(i.name, `
     <div class="card">
@@ -382,9 +413,10 @@ const saveCancel = (cancel = 'close') =>
 function accountScreen() {
   shell('Account', `<div class="card form">
     <form data-form="account">
-      ${field('Business Name', 'business', `value="${esc(user.business)}"`, true)}
+      ${field('Business Name', 'business', `value="${esc(user.business)}" ${isOwner() ? '' : 'readonly'}`, true)}
       ${field('Email', 'email', `type="email" value="${esc(user.email)}"`, true)}
-      ${field('Password', 'password', 'type="password" value="**********"', true)}
+      ${field('New Password', 'password', 'type="password" autocomplete="new-password" placeholder="Leave blank to keep it" minlength="8"')}
+      <p class="error" role="alert"></p>
       ${saveCancel('back')}
     </form>
     <div class="danger"><div>Delete Account<p>This will permanently delete your account and all its data.</p></div>
@@ -424,11 +456,24 @@ function drawer() {
   </nav>`, '');
 }
 
+// Items that are out, low, expired or about to expire, one line each (at most 3).
+function alertLines() {
+  const lines = [];
+  DB.items.forEach(i => {
+    const f = flags(i), left = daysLeft(i);
+    if (f.out) lines.push(`${i.name}: out of stock`);
+    else if (f.low) lines.push(`${i.name}: ${i.stock} ${i.unit} left, reorder level ${i.reorder} ${i.unit}`);
+    if (f.expired) lines.push(`${i.name}: expired`);
+    else if (f.expiring) lines.push(`${i.name}: ${left === 0 ? 'expires today' : `expires in ${left} day${left === 1 ? '' : 's'}`}`);
+  });
+  return lines.slice(0, 3);
+}
+
 function showEmail() {
-  openLayer(`<div class="toast" role="alertdialog" aria-label="Sample email notification">
+  openLayer(`<div class="toast" role="alertdialog" aria-label="Stock alert">
     <div class="mail" style="color:var(--orange)">${ICONS.mail}</div>
     <div><small>Gmail · ${esc(user.email)} · now</small><b>AE Inventory</b>
-      <ul><li>Fresh milk: 2 L left, reorder level 5 L</li><li>Coffee beans: 1 kg left, reorder level 2 kg</li><li>Pastries: expire in 2 days</li></ul>
+      <ul>${alertLines().map(line => `<li>${esc(line)}</li>`).join('')}</ul>
       <button data-act="close">Delete</button><button data-act="close">Mark as read</button><button data-act="close">Reply</button></div>
   </div>`, '');
   // As in Figma, the notification lifts away by itself. Touching it keeps it on screen.
@@ -548,7 +593,6 @@ function scanner() {
     <button class="torch" data-act="torch" aria-label="Flashlight" aria-pressed="false">${ICONS.flash}</button>
     <div class="frame"><i></i><i></i><i></i><i></i></div>
     <div class="scan-text"><p id="scan-message" role="status">Point the camera at a barcode</p>
-      <button class="text-btn" data-act="sample-scan">Sample scan existing item</button><br>
       <button class="text-btn" data-act="type-barcode">Type barcode</button></div>
     ${canEdit() ? '<div class="manual"><button class="text-btn" data-act="item-form">Add item manually</button></div>' : ''}
   </div>`;
@@ -677,7 +721,6 @@ const actions = {
   'employee-form': employeeForm,
   scan: scanner,
   torch: toggleTorch,
-  'sample-scan'() { stopScan(); adjustPanel(1); },
   'type-barcode'() {
     const code = (prompt('Barcode number') || '').replace(/\D/g, '');
     if (code) handleBarcode(code);
@@ -698,45 +741,49 @@ const actions = {
 };
 
 const submits = {
-  login(form, data) {
-    const account = DB.accounts[data.email.trim().toLowerCase()];
-    if (!account || !data.password) {
-      $('.error', form).textContent = 'Demo login: owner@demo.com or staff@demo.com, any password.';
-      return;
-    }
-    user = account;
-    go('/loading');
-  },
-  item(form, data) {
+  login() {},   // replaced by auth.js (Supabase sign-in)
+  async item(form, data) {
     const values = {
       name: data.name.trim(), category: data.category, unit: data.unit.trim(), barcode: data.barcode.trim(),
       stock: Number(data.stock), reorder: Number(data.reorder) || 0,
       expiry: data.noExpiry ? '' : data.expiry || ''
     };
     if (!values.name || !values.unit) return;
-    DB.saveItem(form.dataset.id, values, user.first);
-    dismissLayers(); draw();
+    if (await saving(form, () => DB.saveItem(form.dataset.id, values))) { dismissLayers(); draw(); }
   },
-  adjust(form, data) {
+  async adjust(form, data) {
     const value = newStock();
     if (value === null) { $('.error', form).textContent = 'Enter a quantity that does not make the stock negative.'; return; }
-    DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', data.note.trim(), user.first);
-    dismissLayers(); draw();
+    if (await saving(form, () => DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', data.note.trim()))) { dismissLayers(); draw(); }
   },
   employee(form, data) {
     if (data.password !== data.confirm) { $('.error', form).textContent = 'Passwords do not match.'; return; }
-    DB.employees.push({ name: data.name.trim(), username: data.username.trim(), role: data.role });
-    dismissLayers(); draw();
+    $('.error', form).textContent = 'Adding employees will be connected to the database in a later step.';
   },
-  category(form, data) {
+  async category(form, data) {
     const name = data.name.trim();
     if (!name || DB.categories.some(c => c.toLowerCase() === name.toLowerCase())) { $('.error', form).textContent = 'Enter a new category name.'; return; }
-    DB.categories.push(name);
-    dismissLayers(); draw();
+    if (await saving(form, () => DB.addCategory(name))) { dismissLayers(); draw(); }
   },
-  account(form, data) {
-    user.business = data.business.trim();
-    user.email = data.email.trim();
+  async account(form, data) {
+    const business = data.business.trim(), email = data.email.trim().toLowerCase(), password = data.password;
+    const message = $('.error', form);
+    if (password && password.length < 8) { message.textContent = 'Password must be at least 8 characters.'; return; }
+    let note = '';
+    const ok = await saving(form, async () => {
+      if (isOwner() && business !== user.business) await DB.renameBusiness(business);
+      const changes = {};
+      if (email !== user.email) changes.email = email;
+      if (password) changes.password = password;
+      if (Object.keys(changes).length) {
+        const { error } = await sb.auth.updateUser(changes);
+        if (error) throw error;
+        // Supabase keeps the old email until the link sent to the new address is opened.
+        if (changes.email) note = `Open the link sent to ${email} to finish changing your email.`;
+      }
+    });
+    if (!ok) return;
+    if (note) { message.style.color = 'var(--orange)'; message.textContent = note; $('[name=password]', form).value = ''; return; }
     history.back();
   }
 };
@@ -856,4 +903,14 @@ function render() {
 }
 
 window.addEventListener('hashchange', render);
+
+// Coming back to the app (another tab, phone unlocked): fetch the latest data, so changes made on other phones show up.
+const DATA_SCREENS = ['summary', 'items', 'item', 'categories', 'audit', 'employees'];
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden || !user || user.guest) return;
+  try { await DB.load(); } catch (error) { console.error(error); return; }
+  // Redraw unless a form, drawer or selection is open, so nothing being typed is lost.
+  if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel) draw();
+});
+
 render();

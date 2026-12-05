@@ -132,6 +132,8 @@
       business: business.name || '',
       staffCanEdit: business.staff_can_edit !== false
     };
+    try { await DB.load(); }   // the business's items, categories and audit trail
+    catch (error) { user = null; throw error; }
   }
 
   /* ---------- log in ---------- */
@@ -309,6 +311,7 @@
   routes.login = function (arg) {
     drawLogin(arg);
     recovering = false;
+    DB.reset();   // the next account must not see this one's data
     if (sb && !booting) sb.auth.getSession().then(({ data }) => { if (data.session && !user && !booting) sb.auth.signOut(); }).catch(console.error);
     const remember = $('[data-form=login] [name=remember]');
     if (remember) remember.checked = remembering();
