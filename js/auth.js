@@ -1,10 +1,10 @@
-/* Create account and Forgot password screens (loaded after app.js and units.js).
-   - Create account: owner sign-up (full name, business name, email, password). Staff are added by the owner under Employees.
-   - Forgot password: email -> "check your email" -> (demo link) -> new password -> back to log in.
-   - Front end only, like the rest of the prototype: the new account lives in memory (DB.accounts) and no email is sent.
-     The password is checked but not stored, because the demo login accepts any password.
-   It uses the same globals as units.js (routes, actions, submits, screen, go, ...), so app.js, data.js and styles.css stay unchanged.
-   It also hooks the two links on the login screen and lets these two screens open before sign-in. */
+/* Sign in, sign up, password reset and sign out with Supabase Auth (loaded last, after app.js and units.js).
+   - Log in: email and password. The user's name, role and business come from the profiles table.
+   - Create account: owner sign-up. Supabase emails a confirmation link; the business is created on the first sign-in.
+     Staff accounts are added by the owner (coming in a later step).
+   - Forgot password: Supabase emails a reset link that opens the "Set a new password" screen.
+   - The session is kept between visits when "Remember me" is checked, so a reload stays signed in.
+   It uses the globals from app.js (routes, actions, submits, screen, go, user, ...) and sb from supabase.js. */
 (() => {
   if (typeof routes === 'undefined' || typeof actions === 'undefined' || typeof submits === 'undefined' || typeof render !== 'function') {
     console.error('auth.js must be loaded after js/app.js.');
@@ -13,9 +13,13 @@
 
   const MIN_PASSWORD = 8;
   const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-  const PUBLIC = ['register', 'forgot'];     // screens that open without being signed in
-  let notice = null;                         // { text, email } shown once on the next login screen
-  let forgot = { step: 'ask', email: '' };   // ask -> sent -> reset
+  const PUBLIC = ['register', 'forgot', 'reset'];   // screens that open without being signed in
+  const BASE = location.origin + location.pathname;  // where email links send people back to
+  const OFFLINE = 'Could not reach the server. Check your internet connection and reload the page.';
+  let notice = null;                                  // { text, email, bad } shown once on the next login screen
+  let forgot = { step: 'ask', email: '' };            // ask -> sent
+  let booting = true;                                 // true while a saved session is being restored at start-up
+  let recovering = false;                             // true after a password reset link was opened
 
   /* ---------- styles (kept here so only one file has to be added) ---------- */
   const style = document.createElement('style');
@@ -40,6 +44,8 @@
     .auth-note{font-size:12px;line-height:14px;color:var(--gray);text-align:center;margin:-14px 0 0}
     .auth-sent{font-size:14px;color:var(--orange);text-align:center;min-height:19px;margin-top:10px}
     .notice{font-size:14px;line-height:18px;text-align:center;color:var(--orange);margin:-25px 0 25px}
+    .notice.bad{color:var(--red)}
+    .primary:disabled{opacity:.7;cursor:default}
   `;
   document.head.append(style);
 
@@ -67,6 +73,88 @@
     return true;
   };
 
+  // The main button shows that something is happening while Supabase answers.
+  function busy(form, on, text) {
+    const button = $('button.primary', form);
+    if (!button) return;
+    if (on) { button.dataset.label = button.textContent; button.textContent = text; }
+    else if (button.dataset.label) button.textContent = button.dataset.label;
+    button.disabled = on;
+  }
+
+  // Supabase error -> a sentence for the screen.
+  function friendly(error) {
+    const code = (error && error.code) || '';
+    const text = (error && error.message) || String(error);
+    if (code === 'invalid_credentials' || /invalid login credentials/i.test(text)) return 'Wrong email or password.';
+    if (code === 'email_not_confirmed' || /email not confirmed/i.test(text)) return 'Confirm your email first: open the link we sent you.';
+    if (code === 'user_already_exists' || /already registered/i.test(text)) return 'An account with this email already exists. Try logging in.';
+    if (code === 'same_password') return 'Choose a password that is different from your old one.';
+    if (code === 'session_not_found' || code === 'flow_state_not_found' || /session missing/i.test(text)) return 'This link has expired or was already used. Request a new one.';
+    if (code.startsWith('over_') || /rate limit/i.test(text)) return 'Too many attempts. Wait a few minutes and try again.';
+    if (/failed to fetch|network|load failed/i.test(text)) return OFFLINE;
+    return text;
+  }
+
+  /* ---------- the signed-in user ---------- */
+  const PROFILE = 'full_name, username, role, active, business_id, businesses(name, staff_can_edit)';
+
+  // Reads the profile. On an owner's first sign-in it creates the business from the sign-up details.
+  async function loadProfile(authUser) {
+    const read = () => sb.from('profiles').select(PROFILE).eq('id', authUser.id).maybeSingle();
+    let { data: profile, error } = await read();
+    if (error) throw error;
+    if (!profile) {
+      const meta = authUser.user_metadata || {};
+      if (!meta.business || !meta.full_name) return null;
+      const made = await sb.rpc('create_business', { p_business: meta.business, p_full_name: meta.full_name });
+      if (made.error) throw made.error;
+      ({ data: profile, error } = await read());
+      if (error) throw error;
+    }
+    return profile;
+  }
+
+  // Sets the global user that app.js reads (role, first name, business, email).
+  async function startSession(authUser) {
+    const profile = await loadProfile(authUser);
+    if (!profile) { await sb.auth.signOut(); throw new Error('This account is not set up yet. Ask the owner to add you, or create an account.'); }
+    if (!profile.active) { await sb.auth.signOut(); throw new Error('This account has been deactivated. Ask the owner of the business.'); }
+    const business = profile.businesses || {};
+    user = {
+      id: authUser.id,
+      email: authUser.email,
+      role: profile.role,
+      first: profile.full_name.split(/\s+/)[0],
+      fullName: profile.full_name,
+      username: profile.username,
+      businessId: profile.business_id,
+      business: business.name || '',
+      staffCanEdit: business.staff_can_edit !== false
+    };
+  }
+
+  /* ---------- log in ---------- */
+  submits.login = async (form, data) => {
+    const message = $('.error', form);
+    const email = data.email.trim().toLowerCase();
+    if (!sb) { message.textContent = OFFLINE; return; }
+    if (!email || !data.password) { message.textContent = 'Enter your email and password.'; return; }
+    try { localStorage.setItem(REMEMBER_KEY, data.remember ? '1' : '0'); } catch { }
+    message.textContent = '';
+    busy(form, true, 'LOGGING IN…');
+    try {
+      const { data: result, error } = await sb.auth.signInWithPassword({ email, password: data.password });
+      if (error) throw error;
+      await startSession(result.user);
+      go('/loading');
+    } catch (error) {
+      console.error(error);
+      message.textContent = friendly(error);
+      busy(form, false);
+    }
+  };
+
   /* ---------- create account ---------- */
   function registerScreen() {
     page(`<form class="auth-box" data-form="register" novalidate>
@@ -83,18 +171,37 @@
     </form>`);
   }
 
-  submits.register = (form, data) => {
+  submits.register = async (form, data) => {
     const name = data.name.trim(), business = data.business.trim(), email = data.email.trim().toLowerCase();
     if (!name) return fail(form, 'Enter your full name.', 'name');
     if (!business) return fail(form, 'Enter your business name.', 'business');
     if (!email) return fail(form, 'Enter your email.', 'email');
     if (!EMAIL.test(email)) return fail(form, 'Enter a valid email address.', 'email');
     if (!checkPasswords(form, data.password, data.confirm)) return;
-    if (DB.accounts[email]) return fail(form, 'An account with this email already exists. Try logging in.', 'email');
-    // The first word of the name is what the menu shows, as with the demo accounts.
-    DB.accounts[email] = { role: 'owner', first: name.split(/\s+/)[0], business, email };
-    notice = { text: 'Account created. Log in to continue.', email };
-    go('/login');
+    if (!sb) return fail(form, OFFLINE);
+    try { localStorage.setItem(REMEMBER_KEY, '1'); } catch { }   // the confirmation link must find this browser's sign-in data
+    busy(form, true, 'CREATING ACCOUNT…');
+    try {
+      const { data: result, error } = await sb.auth.signUp({
+        email,
+        password: data.password,
+        options: { data: { full_name: name, business }, emailRedirectTo: BASE + '?confirmed=1' }
+      });
+      if (error) throw error;
+      // Email confirmation turned off in Supabase: signed in at once.
+      if (result.session) { await startSession(result.user); go('/loading'); return; }
+      // Supabase answers an existing, confirmed email with a user that has no identities.
+      if (result.user && Array.isArray(result.user.identities) && result.user.identities.length === 0) {
+        busy(form, false);
+        return fail(form, 'An account with this email already exists. Try logging in.', 'email');
+      }
+      notice = { text: 'Account created. Open the link we emailed you to confirm it, then log in.', email };
+      go('/login');
+    } catch (error) {
+      console.error(error);
+      busy(form, false);
+      fail(form, friendly(error));
+    }
   };
 
   /* ---------- forgot password ---------- */
@@ -105,22 +212,11 @@
         <div class="auth-icon" style="color:var(--orange)">${ICONS.mail}</div>
         <div class="auth-title"><h3>Check your email</h3>
           <p>If an account exists for <b>${esc(forgot.email)}</b>, we sent a link to reset your password.</p></div>
-        <p class="auth-note">Prototype only: no email is actually sent.</p>
+        <p class="auth-note">Open the link on this device, in this browser. It works once and expires after a while.</p>
         <button class="primary" data-act="go-login">BACK TO LOG IN</button>
-        <div class="center"><button type="button" class="link" data-act="fp-open-link">Open reset link (demo)</button></div>
         <div class="center"><button type="button" class="link" data-act="fp-resend">Resend email</button></div>
         <p class="auth-sent" role="status"></p>
       </div>`, animate);
-    } else if (forgot.step === 'reset') {
-      page(`<form class="auth-box" data-form="reset" novalidate>
-        ${head('Set a new password', 'Choose a password you have not used before.')}
-        ${input('fp-password', 'password', 'password', 'New password', 'new-password', eyeButton)}
-        <p class="auth-hint">Use at least ${MIN_PASSWORD} characters.</p>
-        ${input('fp-confirm', 'confirm', 'password', 'Confirm new password', 'new-password')}
-        <button class="primary">RESET PASSWORD</button>
-        <div class="center"><button type="button" class="link" data-act="go-login">Back to log in</button></div>
-        <p class="error center" role="alert"></p>
-      </form>`, animate);
     } else {
       page(`<form class="auth-box" data-form="forgot" novalidate>
         ${head('Forgot password', 'Enter the email you signed up with and we will send you a link to reset your password.')}
@@ -132,32 +228,72 @@
     }
   }
 
+  const sendReset = email => {
+    try { localStorage.setItem(REMEMBER_KEY, '1'); } catch { }   // the reset link must find this browser's sign-in data
+    return sb.auth.resetPasswordForEmail(email, { redirectTo: BASE + '?reset=1' });
+  };
+
   // The same message is shown whether or not the email has an account, so the screen does not reveal who is registered.
-  submits.forgot = (form, data) => {
+  submits.forgot = async (form, data) => {
     const email = data.email.trim().toLowerCase();
     if (!email) return fail(form, 'Enter your email.', 'email');
     if (!EMAIL.test(email)) return fail(form, 'Enter a valid email address.', 'email');
+    if (!sb) return fail(form, OFFLINE);
+    busy(form, true, 'SENDING…');
+    const { error } = await sendReset(email).catch(e => ({ error: e }));
+    if (error) { console.error(error); busy(form, false); return fail(form, friendly(error)); }
     forgot = { step: 'sent', email };
     drawForgot(true);
   };
-  submits.reset = (form, data) => {
+
+  /* ---------- set a new password (opened from the email link) ---------- */
+  function resetScreen() {
+    page(`<form class="auth-box" data-form="reset" novalidate>
+      ${head('Set a new password', 'Choose a password you have not used before.')}
+      ${input('fp-password', 'password', 'password', 'New password', 'new-password', eyeButton)}
+      <p class="auth-hint">Use at least ${MIN_PASSWORD} characters.</p>
+      ${input('fp-confirm', 'confirm', 'password', 'Confirm new password', 'new-password')}
+      <button class="primary">RESET PASSWORD</button>
+      <div class="center"><button type="button" class="link" data-act="go-login">Back to log in</button></div>
+      <p class="error center" role="alert"></p>
+    </form>`, true);
+  }
+
+  submits.reset = async (form, data) => {
     if (!checkPasswords(form, data.password, data.confirm)) return;
-    notice = { text: 'Password updated. Log in with your new password.', email: forgot.email };
-    go('/login');
+    if (!sb) return fail(form, OFFLINE);
+    busy(form, true, 'SAVING…');
+    try {
+      const { data: result, error } = await sb.auth.updateUser({ password: data.password });
+      if (error) throw error;
+      recovering = false;
+      notice = { text: 'Password updated. Log in with your new password.', email: result.user ? result.user.email : '' };
+      go('/login');   // the login screen signs out of the reset link's session
+    } catch (error) {
+      console.error(error);
+      busy(form, false);
+      fail(form, friendly(error));
+    }
   };
 
   /* ---------- wiring ---------- */
   Object.assign(routes, {
     register: registerScreen,
-    forgot: () => { forgot = { step: 'ask', email: '' }; drawForgot(false); }
+    forgot: () => { forgot = { step: 'ask', email: '' }; drawForgot(false); },
+    reset: () => recovering ? resetScreen() : go('/login')   // only opens from a reset link
   });
 
   Object.assign(actions, {
     'go-login': () => go('/login'),
     'go-register': () => go('/register'),
     'go-forgot': () => go('/forgot'),
-    'fp-open-link': () => { forgot.step = 'reset'; drawForgot(true); },
-    'fp-resend': () => { const note = $('.auth-sent'); if (note) note.textContent = 'Another link was sent.'; },
+    async 'fp-resend'() {
+      const note = $('.auth-sent');
+      if (!sb || !note) return;
+      note.textContent = 'Sending…';
+      const { error } = await sendReset(forgot.email).catch(e => ({ error: e }));
+      note.textContent = error ? friendly(error) : 'Another link was sent.';
+    },
     eye2(el) {
       const field = $('input', el.closest('.line-input'));
       const show = field.type === 'password';
@@ -167,28 +303,35 @@
     }
   });
 
-  // Login screen: connect "Forgot password" and "Create account", and show the message after a sign-up or reset.
+  // Login screen: opening it signs out (this is how "Sign Out" in the menu works), connects the
+  // "Forgot password" and "Create account" links, and shows the message after a sign-up or reset.
   const drawLogin = routes.login;
   routes.login = function (arg) {
     drawLogin(arg);
+    recovering = false;
+    if (sb && !booting) sb.auth.getSession().then(({ data }) => { if (data.session && !user && !booting) sb.auth.signOut(); }).catch(console.error);
+    const remember = $('[data-form=login] [name=remember]');
+    if (remember) remember.checked = remembering();
     $$('[data-form=login] button.link').forEach(button => {
       if (/forgot/i.test(button.textContent)) button.dataset.act = 'go-forgot';
       else if (/create/i.test(button.textContent)) button.dataset.act = 'go-register';
     });
     if (!notice) return;
     const email = $('[data-form=login] [name=email]');
-    if (email) email.value = notice.email;
+    if (email && notice.email) email.value = notice.email;
     const first = $('[data-form=login] .line-input');
-    if (first) first.insertAdjacentHTML('beforebegin', `<p class="notice" role="status">${esc(notice.text)}</p>`);
+    if (first) first.insertAdjacentHTML('beforebegin', `<p class="notice ${notice.bad ? 'bad' : ''}" role="status">${esc(notice.text)}</p>`);
     notice = null;
   };
 
-  // The router sends people who are not signed in back to the login screen. These two screens are the exception.
+  // The router sends people who are not signed in back to the login screen. These screens are the exception.
+  // While a saved session is checked at start-up, the logo stays on screen instead of a flash of the login form.
   const drawScreen = render;
   render = function () {
+    if (booting) { screen.innerHTML = `<div class="splash loading">${brand()}</div>`; return; }
     const open = PUBLIC.includes(location.hash.split('/')[1]) && !user;
     if (open) user = { guest: true };
-    try { drawScreen(); } finally { if (open) user = null; }
+    try { drawScreen(); } finally { if (open && user && user.guest) user = null; }
   };
   window.removeEventListener('hashchange', drawScreen);
   window.addEventListener('hashchange', render);
@@ -202,4 +345,56 @@
     const box = e.target.closest('.line-input');
     if (box) { box.classList.remove('invalid'); e.target.removeAttribute('aria-invalid'); }
   });
+
+  /* ---------- start-up: restore the session, or finish an email link ---------- */
+  // Returns the screen to open once start-up is done.
+  async function boot() {
+    if (!sb) return '/login';   // the login screen explains the problem when someone tries to log in
+    const query = new URLSearchParams(location.search);
+    const hashError = START_HASH.startsWith('#error') ? new URLSearchParams(START_HASH.slice(1)) : null;
+    const linkError = query.get('error_description') || (hashError && hashError.get('error_description'));
+    const wanted = START_HASH.startsWith('#/') ? START_HASH.slice(1) : '';
+    const wantedName = wanted.split('/')[1];
+
+    let session = null;
+    try { ({ data: { session } } = await sb.auth.getSession()); } catch (error) { console.error(error); }
+    // Remove ?code=... and the other link details from the address bar.
+    if (location.search || hashError) history.replaceState(null, '', location.pathname + (wanted ? '#' + wanted : '#/login'));
+
+    if (linkError) {
+      notice = { text: `${linkError.replace(/\+/g, ' ')}. Request a new link.`, bad: true };
+      if (session) await sb.auth.signOut();
+      return '/login';
+    }
+    if (query.has('reset')) {
+      if (session) { recovering = true; return '/reset'; }
+      notice = { text: friendly({ code: 'session_not_found' }), bad: true };
+      return '/login';
+    }
+    if (session) {
+      try {
+        await startSession(session.user);
+        // Go back to the screen that was open before the reload, or start at the stock summary.
+        const back = wantedName && routes[wantedName] && !['login', 'loading', ...PUBLIC].includes(wantedName);
+        return back ? wanted : '/loading';
+      } catch (error) {
+        console.error(error);
+        notice = { text: friendly(error), email: session.user.email, bad: true };
+      }
+    } else if (query.has('confirmed')) {
+      notice = { text: 'Email confirmed. Log in to continue.' };
+    }
+    if (PUBLIC.includes(wantedName) && wantedName !== 'reset') return wanted;
+    return '/login';
+  }
+
+  // Signed out somewhere else (another tab, or the session ended): back to the login screen.
+  if (sb) sb.auth.onAuthStateChange((event) => {
+    if (event === 'SIGNED_OUT' && user && !user.guest && !booting) { user = null; setTimeout(() => go('/login')); }
+  });
+
+  render();   // shows the logo while starting up
+  boot()
+    .catch(error => { console.error(error); return '/login'; })
+    .then(path => { booting = false; go(path); });
 })();
