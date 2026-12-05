@@ -15,7 +15,7 @@ const drawerOpen = new Set();   // drawer sections (reports, items) that stay op
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const round = n => Math.round(n * 100) / 100;
+const round = n => Math.round(n * 1000) / 1000;   // stock keeps up to 3 decimals (0.25 L, 0.001 kg)
 const isOwner = () => user && user.role === 'owner';
 const canEdit = () => isOwner() || !!(user && user.staffCanEdit);   // the owner's setting, stored with the business
 const go = path => { if (location.hash === '#' + path) render(); else location.hash = path; };
@@ -69,6 +69,28 @@ const statusHtml = (item, sentence) => {
   return `<small class="${cls}">${text}</small>`;
 };
 const amount = item => `${item.stock} ${esc(item.unit)}`;
+
+/* ---------- units ---------- */
+// Standard units convert within their group (size in the group's base unit). Units are matched ignoring case.
+const STANDARD_UNITS = { mg: ['mass', 0.001], g: ['mass', 1], kg: ['mass', 1000], ml: ['volume', 1], l: ['volume', 1000] };
+// How many `to` there are in one `from` (kg -> g = 1000), or null when the two do not convert.
+function unitFactor(from, to) {
+  const a = STANDARD_UNITS[String(from || '').trim().toLowerCase()], b = STANDARD_UNITS[String(to || '').trim().toLowerCase()];
+  if (!a || !b || a[0] !== b[0]) return null;
+  return a[1] / b[1];
+}
+// Units an amount for this item can be entered in: its own unit, matching standard units, and its pack sizes.
+// toItem = how many of the item's unit one of these is.
+function unitChoices(item) {
+  const list = [{ unit: item.unit, toItem: 1 }];
+  ['mg', 'g', 'kg', 'mL', 'L'].forEach(u => {
+    const f = unitFactor(u, item.unit);
+    if (f !== null && u.toLowerCase() !== item.unit.toLowerCase()) list.push({ unit: u, toItem: f });
+  });
+  (item.packs || []).forEach(p => list.push({ unit: p.unit, toItem: p.size, pack: true }));
+  return list;
+}
+const packText = item => (item.packs || []).map(p => `1 ${p.unit} = ${p.size} ${item.unit}`).join(', ');
 
 /* ---------- shared pieces ---------- */
 const logo = () => `<div class="logo"><img src="assets/logo.png" alt="AE Coffee &amp; Co. logo" onerror="this.parentNode.classList.add('missing');this.remove()"></div>`;
@@ -143,6 +165,7 @@ function showBar() {
   bar.classList.add('show');
 }
 function startSelect(row) {
+  hideUndo();   // the selection bar takes the bottom of the screen
   view.sel = new Set([row.dataset.sel]);
   $('.content').classList.add('selecting');
   row.classList.add('checked');
@@ -186,12 +209,12 @@ async function deleteSelected() {
   if (kind === 'employee') return alert('Removing employees will be connected to the database in a later step.');
   if (!confirm(`Delete ${ids.length === 1 ? 'this' : ids.length} ${noun}?`)) return;
   const skipped = [];
-  let todo = ids;
+  let todo = ids, deletedIds = null;
   if (kind === 'category') todo = ids.filter(c => DB.items.some(i => i.category === c) ? !skipped.push(`${c} (still has items)`) : true);
   const bar = $('#selbar');
   if (bar) $$('button', bar).forEach(b => { b.disabled = true; });
   try {
-    if (todo.length && kind === 'item') await DB.removeItems(todo);
+    if (todo.length && kind === 'item') deletedIds = await DB.removeItems(todo);
     else if (todo.length && kind === 'audit') await DB.removeAudit(todo);
     else if (todo.length && kind === 'category') await DB.removeCategories(todo);
   } catch (error) {
@@ -204,6 +227,65 @@ async function deleteSelected() {
   view.swap = '.rows';
   draw();
   if (skipped.length) alert('Not deleted: ' + skipped.join(', ') + '.');
+  if (deletedIds) showUndo(deletedIds, `Deleted ${todo.length} ${NOUNS.item[todo.length === 1 ? 0 : 1]}`);
+}
+
+/* ---------- undo ---------- */
+// After a change that goes into the audit trail, a bar at the bottom offers to undo it for a few seconds.
+// The orange line shrinks to show how long the UNDO button stays. With ids = null it is just a short message.
+const UNDO_MS = 6000;
+let undoIds = null, undoTimer = null;
+function hideUndo() {
+  clearTimeout(undoTimer);
+  undoIds = null;
+  const bar = $('#undobar');
+  if (!bar) return;
+  bar.removeAttribute('id');
+  bar.classList.remove('show');
+  setTimeout(() => bar.remove(), 320);
+}
+function showUndo(ids, text, ms = ids && ids.length ? UNDO_MS : 2500) {
+  hideUndo();
+  undoIds = ids && ids.length ? ids : null;
+  const bar = document.createElement('div');
+  bar.id = 'undobar';
+  bar.className = 'undobar';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = `<span class="undo-text">${esc(text)}</span>
+    ${undoIds ? '<button data-act="undo-now">UNDO</button>' : ''}
+    <i class="undo-time" style="animation-duration:${ms}ms"></i>`;
+  phone.append(bar);
+  void bar.offsetWidth;            // so the bar slides up instead of appearing
+  bar.classList.add('show');
+  undoTimer = setTimeout(hideUndo, ms);
+}
+
+// One audit entry, opened by tapping it. Shows what changed and, when allowed, a button to undo it.
+function entryDialog(id) {
+  const a = DB.audit.find(x => x.id === id);
+  if (!a) return;
+  const mine = a.whoId === user.id;
+  const allowed = isOwner() || (mine && (canEdit() || a.kind === 'stock'));
+  const restore = a.kind === 'deleted';
+  let state = '';
+  if (a.undoOf) state = 'This entry undid an earlier change.';
+  else if (a.undoneBy) state = 'This change was undone.';
+  else if (!allowed) state = mine ? 'You do not have permission to undo this change.' : 'Only the owner can undo other people\'s changes.';
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+  dialog(`<div class="entry">
+    <h3>${esc(a.item)}</h3>
+    ${kv('Change', esc(a.reason))}
+    ${kv(a.kind === 'details' ? 'Fields' : 'Amount', changeValue(a))}
+    ${a.note ? kv('Note', esc(a.note)) : ''}
+    ${kv('By', esc(a.who))}
+    ${kv('When', `${longDate(a.date)}, ${esc(a.time)}`)}
+    ${state ? `<p class="note">${state}</p>` : ''}
+    <p class="error" role="alert"></p>
+    <div class="actions">
+      ${state ? '' : `<button class="text-btn" data-act="entry-undo" data-id="${a.id}" data-done="${restore ? `${esc(a.item)} restored` : 'Change undone'}">${restore ? 'Restore item' : 'Undo'}</button>`}
+      <button type="button" class="text-btn gray" data-act="close">Close</button>
+    </div>
+  </div>`);
 }
 
 // Runs a save. While it runs, the form's buttons are disabled; a failure is shown in the form's message line.
@@ -230,6 +312,7 @@ const floatField = (name, type, label, autocomplete, extra = '') =>
 
 function loginScreen() {
   user = null; emailShown = false;
+  hideUndo();
   drawerOpen.clear();   // a new sign-in starts with the drawer sections closed
   screen.innerHTML = `<div class="splash"><form data-form="login" novalidate>
     ${brand()}
@@ -351,7 +434,7 @@ function itemScreen(id) {
   if (!i) return go('/items');
   const kv = (k, v, cls = '') => `<div class="kv ${cls}"><span>${k}</span><span>${esc(v)}</span></div>`;
   const status = statusNames(i).join(' / ');
-  const changes = DB.audit.filter(a => a.itemId === i.id).slice(0, 3);
+  const changes = DB.audit.filter(a => a.itemId === i.id).slice(0, 3);   // staff get only their own entries
   view.keys = isOwner() ? changes.map(a => 'audit:' + a.id) : [];
   shell(i.name, `
     <div class="card">
@@ -360,12 +443,12 @@ function itemScreen(id) {
       ${kv('Reorder Level', i.reorder)}
       ${kv('Expiry', longDate(i.expiry), 'small-value')}
       ${kv('Barcode', i.barcode || 'None', 'small-value')}
+      ${i.packs.length ? kv('Pack Sizes', packText(i), 'small-value') : ''}
       ${kv('Last Updated', longDate(i.updated))}
       ${canEdit() ? `<div class="kv"><button class="text-btn" data-act="item-form" data-id="${i.id}">Edit</button></div>` : ''}
     </div>
-    <div class="card"><h3>Recent changes</h3><div class="rows">
-      ${changes.map(a => sRow('audit', a.id, `<div class="item"><div>${esc(a.reason)}<small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
-        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`, isOwner())).join('') || empty('No changes yet')}
+    <div class="card"><h3>${isOwner() ? 'Recent changes' : 'Your recent changes'}</h3><div class="rows">
+      ${changes.map(a => changeRow(a, false)).join('') || empty('No changes yet')}
     </div></div>`);
 }
 
@@ -381,18 +464,33 @@ function categoriesScreen() {
     </div>${pager}</div>`);
 }
 
+// What changed, for the right-hand side of an audit row.
+const FIELD_NAMES = { name: 'Name', category_id: 'Category', expiry: 'Expiry', barcode: 'Barcode', pack_sizes: 'Pack sizes' };
+function changeValue(a) {
+  if (a.kind === 'reorder') return `${a.from} → ${a.to}`;
+  if (a.kind === 'details') return esc(Object.keys(a.changes).map(k => FIELD_NAMES[k] || k).join(', '));
+  if (a.kind === 'unit') { const [was, now] = a.changes.unit || ['', a.unit]; return `${a.from} ${esc(was)} → ${a.to} ${esc(now)}`; }
+  return `${a.from} → ${a.to} ${esc(a.unit)}`;
+}
+// One audit entry. Tapping it opens the entry, where it can be undone. Only the owner can select entries to delete them.
+function changeRow(a, withItem) {
+  const top = withItem ? `${esc(a.item)}<small>${esc(a.reason)}</small>` : esc(a.reason);
+  return sRow('audit', a.id, `<button class="item" data-act="entry" data-id="${a.id}"><div>${top}<small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
+    <div class="end">${changeValue(a)}${a.undoneBy ? '<small>Undone</small>' : ''}</div></button>`, isOwner());
+}
+
 function auditScreen() {
   const names = DB.employees.map(e => e.name);
   const list = DB.audit.filter(a => matches(`${a.item} ${a.reason} ${a.who}`) &&
     (!(view.people || []).length || view.people.some(n => n.split(' ')[0] === a.who)));
-  view.keys = list.map(a => 'audit:' + a.id);
+  view.keys = isOwner() ? list.map(a => 'audit:' + a.id) : [];
   const { rows, pager } = paginate(list);
+  // Staff see only their own changes (the database only sends those), so there is no employee filter for them.
   shell('Audit Trail', `
     ${searchBox()}
-    ${dropdown('people', ICONS.person, 'Employees', 'All Employees', names)}
+    ${isOwner() ? dropdown('people', ICONS.person, 'Employees', 'All Employees', names) : '<p class="note">Showing your changes only.</p>'}
     <div class="card"><div class="rows">
-      ${rows.map(a => sRow('audit', a.id, `<div class="item"><div>${esc(a.item)}<small>${esc(a.reason)}</small><small>${esc(a.who)} - ${shortDate(a.date)}</small></div>
-        <div class="end">${a.from} → ${a.to} ${esc(a.unit)}</div></div>`)).join('') || empty('No entries found')}
+      ${rows.map(a => changeRow(a, true)).join('') || empty('No entries found')}
     </div>${pager}</div>`);
 }
 
@@ -450,7 +548,7 @@ function drawer() {
   openLayer(`<nav class="drawer" style="position:relative">
     <button class="user" data-act="section" data-key="user" aria-expanded="false">${ICONS.avatar}<div>${isOwner() ? 'Owner' : 'Staff'}<small>${esc(user.first)}</small></div><i class="chev" style="color:var(--gray)">${ICONS.expand}</i></button>
     <div class="card account-menu"><button data-act="nav" data-path="/account">Account</button><button data-act="nav" data-path="/login">Sign Out</button></div>
-    ${section('reports', ICONS.reports, 'Reports', [['/summary', 'Stock Summary'], ...(isOwner() ? [['/audit', 'Audit Trail']] : [])])}
+    ${section('reports', ICONS.reports, 'Reports', [['/summary', 'Stock Summary'], ['/audit', 'Audit Trail']])}
     ${section('items', ICONS.box, 'Items', [['/items', 'All Items'], ['/categories', 'Categories']])}
     ${isOwner() ? `<button class="nav" data-act="nav" data-path="/employees"><i style="color:var(--orange)">${ICONS.badge}</i><span>Employees</span></button>` : ''}
   </nav>`, '');
@@ -599,11 +697,12 @@ function scanner() {
   startCamera();
 }
 
-let adjusting = null;   // { id, mode }
+let adjusting = null;   // { id, mode, unit, toItem }: the amount is typed in `unit`, which is `toItem` of the item's unit
 function adjustPanel(id) {
   const item = DB.item(id) || DB.items[0];
   if (!item) return;
-  adjusting = { id: item.id, mode: 'add' };
+  adjusting = { id: item.id, mode: 'add', unit: item.unit, toItem: 1 };
+  const choices = unitChoices(item);
   layers.insertAdjacentHTML('beforeend', `<div class="layer bottom" data-backdrop style="z-index:11">
     <form class="sheet" data-form="adjust">
       <div class="pad">${esc(item.name)}<div style="color:var(--gray)">Current Stock: ${amount(item)}</div></div>
@@ -617,6 +716,8 @@ function adjustPanel(id) {
         <input name="qty" inputmode="decimal" value="2" aria-label="Quantity">
         <button type="button" data-act="step" data-step="1" aria-label="Increase" style="color:var(--gray)">${ICONS.plus}</button>
       </div>
+      ${choices.length > 1 ? `<div class="chips adjust-units" role="group" aria-label="Amount in">${choices.map((c, n) =>
+        `<button type="button" class="chip ${n ? '' : 'on'}" data-act="adjust-unit" data-unit="${esc(c.unit)}" data-to-item="${c.toItem}" aria-pressed="${!n}">${esc(c.unit)}${c.pack ? ` <small>(${c.toItem} ${esc(item.unit)})</small>` : ''}</button>`).join('')}</div>` : ''}
       <div class="pad">
         ${field('Reason', 'reason', 'value="Restock"')}
         ${field('Note', 'note')}
@@ -627,16 +728,24 @@ function adjustPanel(id) {
     </form></div>`);
   updateNewStock();
 }
-function newStock() {
+// The typed amount, converted to the item's unit.
+function typedAmount() {
   const qty = Number($('[name=qty]', layers).value);
+  return Number.isFinite(qty) && qty >= 0 ? round(qty * adjusting.toItem) : null;
+}
+function newStock() {
+  const qty = typedAmount();
   const item = DB.item(adjusting.id);
-  if (!Number.isFinite(qty) || qty < 0) return null;
+  if (qty === null) return null;
   const result = adjusting.mode === 'add' ? item.stock + qty : adjusting.mode === 'remove' ? item.stock - qty : qty;
   return result < 0 ? null : round(result);
 }
 function updateNewStock() {
   const value = newStock();
-  $('#new-stock', layers).textContent = value === null ? 'New stock: not possible' : `New stock: ${value} ${DB.item(adjusting.id).unit}`;
+  const item = DB.item(adjusting.id);
+  const typed = $('[name=qty]', layers).value;
+  const converted = adjusting.toItem !== 1 && typedAmount() !== null ? ` (${typed} ${adjusting.unit} = ${typedAmount()} ${item.unit})` : '';
+  $('#new-stock', layers).textContent = value === null ? 'New stock: not possible' : `New stock: ${value} ${item.unit}${converted}`;
 }
 
 function itemForm(id, barcode) {
@@ -735,6 +844,45 @@ const actions = {
     input.value = Math.max(0, round((Number(input.value) || 0) + Number(el.dataset.step)));
     updateNewStock();
   },
+  // Adjust panel: which unit the amount is typed in.
+  'adjust-unit'(el) {
+    adjusting.unit = el.dataset.unit;
+    adjusting.toItem = Number(el.dataset.toItem);
+    $$('.adjust-units .chip', layers).forEach(c => { const on = c === el; c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); });
+    updateNewStock();
+  },
+  entry: el => entryDialog(Number(el.dataset.id)),
+  async 'entry-undo'(el) {
+    const box = el.closest('.dialog');
+    el.disabled = true;
+    $('.error', box).textContent = '';
+    try {
+      await DB.undo([Number(el.dataset.id)]);
+    } catch (error) {
+      console.error(error);
+      el.disabled = false;
+      $('.error', box).textContent = dbMessage(error);
+      return;
+    }
+    dismissLayers(); draw();
+    showUndo(null, el.dataset.done);
+  },
+  async 'undo-now'() {
+    const bar = $('#undobar');
+    if (!bar || !undoIds) return;
+    const ids = undoIds;
+    undoIds = null;
+    bar.classList.add('busy');
+    $('.undo-text', bar).textContent = 'Undoing…';
+    try {
+      await DB.undo(ids);
+    } catch (error) {
+      console.error(error);
+      return showUndo(null, 'Could not undo. ' + dbMessage(error), 5000);
+    }
+    draw();
+    showUndo(null, 'Change undone');
+  },
   'delete-account'() {
     if (confirm('Delete this account? (Prototype only: nothing is really deleted.)')) go('/login');
   }
@@ -749,12 +897,24 @@ const submits = {
       expiry: data.noExpiry ? '' : data.expiry || ''
     };
     if (!values.name || !values.unit) return;
-    if (await saving(form, () => DB.saveItem(form.dataset.id, values))) { dismissLayers(); draw(); }
+    // units.js adds the pack sizes and, when the unit changed and the numbers were converted, the conversion factor.
+    values.packs = data.packs || (form.dataset.id && DB.item(form.dataset.id) ? DB.item(form.dataset.id).packs : []);
+    let ids;
+    if (!await saving(form, async () => { ids = await DB.saveItem(form.dataset.id, values, data.unitFactor || null); })) return;
+    dismissLayers(); draw();
+    showUndo(ids, form.dataset.id ? `Saved ${values.name}` : `Added ${values.name}`);
   },
   async adjust(form, data) {
     const value = newStock();
     if (value === null) { $('.error', form).textContent = 'Enter a quantity that does not make the stock negative.'; return; }
-    if (await saving(form, () => DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', data.note.trim()))) { dismissLayers(); draw(); }
+    const item = DB.item(adjusting.id), before = item.stock;
+    // An amount typed in another unit is kept in the note: "2 crate" (= 24 L).
+    const typed = adjusting.toItem !== 1 ? `${$('[name=qty]', form).value} ${adjusting.unit}` : '';
+    const note = [typed, data.note.trim()].filter(Boolean).join(' · ');
+    let ids;
+    if (!await saving(form, async () => { ids = await DB.adjust(adjusting.id, value, data.reason.trim() || 'Adjustment', note); })) return;
+    dismissLayers(); draw();
+    showUndo(ids, `${item.name}: ${before} → ${value} ${item.unit}`);
   },
   employee(form, data) {
     if (data.password !== data.confirm) { $('.error', form).textContent = 'Passwords do not match.'; return; }
@@ -849,7 +1009,7 @@ const routes = {
   login: loginScreen, loading: loadingScreen, summary: summaryScreen, items: itemsScreen, item: itemScreen,
   categories: categoriesScreen, audit: auditScreen, employees: employeesScreen, account: accountScreen
 };
-const OWNER_ONLY = ['audit', 'employees'];
+const OWNER_ONLY = ['employees'];   // staff see the audit trail too, with only their own changes
 
 // Redraw the current screen and keep the scroll position.
 function draw() {

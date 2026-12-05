@@ -260,3 +260,23 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 #selbar button svg{color:var(--c)}
 #selbar button:active{transform:scale(.96)}
 #selbar button:disabled{opacity:.4;cursor:default}
+
+/* undo bar: appears after a change, the orange line shows how long UNDO stays */
+.undobar{position:absolute;z-index:6;left:max(15px,calc(50% - 320px));right:max(15px,calc(50% - 320px));bottom:max(15px,env(safe-area-inset-bottom));display:flex;align-items:center;gap:15px;min-height:48px;padding:12px 15px;overflow:hidden;border-radius:3px;background:#323232;color:#fff;font-size:14px;line-height:18px;box-shadow:0 4px 12px #0006;transform:translateY(calc(100% + 40px));transition:transform .3s cubic-bezier(.2,.8,.2,1)}
+.undobar.show{transform:none}
+.undobar .undo-text{flex:1;min-width:0}
+.undobar button{flex:none;padding:5px;color:#f0a35e;font-weight:700;transition:transform .1s}
+.undobar button:active{transform:scale(.96)}
+.undobar.busy button{display:none}
+.undo-time{position:absolute;left:0;bottom:0;height:3px;width:100%;background:var(--orange);transform-origin:left;animation:undo-time linear forwards}
+@keyframes undo-time{from{transform:scaleX(1)}to{transform:scaleX(0)}}
+
+/* audit entry dialog */
+.entry h3{font-size:18px;line-height:22px;font-weight:500;padding:5px 10px 10px}
+.entry .kv{padding:10px}
+.entry .kv span:last-child{text-align:right}
+.entry .actions{margin-top:10px}
+.entry .error{padding:0 10px;min-height:0}
+.entry .error:empty{margin:0}
+.note{font-size:14px;line-height:18px;color:var(--gray);padding:10px}
+.content>.note{padding:0 5px}

@@ -11,8 +11,9 @@ const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().
 const DB = {
   categories: [],   // names, A to Z
   categoryIds: {},  // name -> id
-  items: [],        // { id, name, category, categoryId, stock, unit, reorder, expiry, barcode, updated }
-  audit: [],        // { id, itemId, item, reason, note, who, date, from, to, unit }, newest first
+  items: [],        // { id, name, category, categoryId, stock, unit, reorder, expiry, barcode, packs: [{ unit, size }], updated }
+  audit: [],        // { id, itemId, item, kind, reason, note, who, whoId, date, time, from, to, unit, changes, undoOf, undoneBy }, newest first
+                    // the owner gets everyone's entries; staff get only their own
   employees: [],    // { id, name, username, role, active }
   chart: [],        // { day, changes } for the last 7 days, oldest first
 
@@ -25,8 +26,8 @@ const DB = {
     const check = ({ data, error }) => { if (error) throw error; return data || []; };
     const [cats, items, audit, people, chart] = await Promise.all([
       sb.from('categories').select('id, name').order('name').then(check),
-      sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, updated_at, category_id').order('name').then(check),
-      sb.from('stock_changes').select('id, item_id, item_name, reason, note, from_qty, to_qty, unit, created_at, profiles(full_name)')
+      sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, pack_sizes, updated_at, category_id').order('name').then(check),
+      sb.from('stock_changes').select('id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, created_at, profiles(full_name)')
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
       sb.from('profiles').select('id, full_name, username, role, active').order('full_name').then(check),
       sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
@@ -38,14 +39,20 @@ const DB = {
     this.items = items.map(i => ({
       id: i.id, name: i.name, category: catName[i.category_id] || '', categoryId: i.category_id,
       stock: Number(i.stock), unit: i.unit, reorder: Number(i.reorder_level),
-      expiry: i.expiry || '', barcode: i.barcode || '', updated: localIso(new Date(i.updated_at))
+      expiry: i.expiry || '', barcode: i.barcode || '', updated: localIso(new Date(i.updated_at)),
+      packs: (i.pack_sizes || []).map(p => ({ unit: p.unit, size: Number(p.size) }))
     }));
     const nameNow = Object.fromEntries(this.items.map(i => [i.id, i.name]));
-    this.audit = audit.map(a => ({
-      id: a.id, itemId: a.item_id, item: nameNow[a.item_id] || a.item_name, reason: a.reason, note: a.note || '',
-      who: a.profiles ? a.profiles.full_name.split(/\s+/)[0] : 'Former employee',
-      date: localIso(new Date(a.created_at)), from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit
-    }));
+    this.audit = audit.map(a => {
+      const at = new Date(a.created_at);
+      return {
+        id: a.id, itemId: a.item_ref, item: nameNow[a.item_ref] || a.item_name, kind: a.kind, reason: a.reason, note: a.note || '',
+        who: a.profiles ? a.profiles.full_name.split(/\s+/)[0] : 'Former employee', whoId: a.changed_by,
+        date: localIso(at), time: at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+        from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit, changes: a.changes || {},
+        undoOf: a.undo_of, undoneBy: a.undone_by
+      };
+    });
     // Staff can read only their own profile, so the list stays empty for them (the Employees screen is owner-only).
     this.employees = isOwner() ? people.map(p => ({
       id: p.id, name: p.full_name, username: p.username, active: p.active,
@@ -64,36 +71,38 @@ const DB = {
     return data;
   },
 
-  // Adds or edits an item. A stock change goes through adjust_stock, so it is logged in the audit trail.
-  async saveItem(id, values) {
-    const old = id && this.item(id);
-    const categoryId = this.categoryIds[values.category];
-    if (!categoryId) throw new Error('Pick a category.');
-    const row = {
-      name: values.name, category_id: categoryId, unit: values.unit, reorder_level: values.reorder,
-      expiry: values.expiry || null, barcode: values.barcode || null, updated_at: new Date().toISOString()
-    };
-    if (old) {
-      await this.changed(sb.from('items').update(row).eq('id', old.id));
-      if (old.stock !== values.stock) await this.adjust(old.id, values.stock, 'Edit', '', false);
-    } else {
-      const { data, error } = await sb.from('items').insert({ ...row, business_id: user.businessId, stock: 0 }).select('id').single();
-      if (error) throw error;
-      if (values.stock > 0) await this.adjust(data.id, values.stock, 'Added item', '', false);
-    }
-    await this.load();
-  },
-
-  // Sets the stock and logs the change (who, when, from, to) in one step.
-  async adjust(id, newStock, reason, note, reload = true) {
-    const { error } = await sb.rpc('adjust_stock', { p_item_id: Number(id), p_new_stock: newStock, p_reason: reason, p_note: note || null });
+  // The database logs every change to an item in the audit trail. Each of these returns the ids of the
+  // entries it wrote, which is what DB.undo() needs to reverse the change.
+  async call(name, args) {
+    const { data, error } = await sb.rpc(name, args);
     if (error) throw error;
-    if (reload) await this.load();
+    await this.load();
+    return data || [];
   },
 
-  async removeItems(ids) {
-    await this.changed(sb.from('items').delete().in('id', ids.map(Number)));
-    await this.load();
+  // Adds or edits an item. unitFactor is set when the unit changed and the numbers were converted (kg -> g = 1000).
+  saveItem(id, values, unitFactor = null) {
+    const categoryId = this.categoryIds[values.category];
+    if (!categoryId) return Promise.reject(new Error('Pick a category.'));
+    return this.call('save_item', {
+      p_id: id ? Number(id) : null, p_name: values.name, p_category_id: categoryId, p_unit: values.unit,
+      p_stock: values.stock, p_reorder: values.reorder, p_expiry: values.expiry || null, p_barcode: values.barcode || null,
+      p_pack_sizes: values.packs || [], p_unit_factor: unitFactor
+    });
+  },
+
+  // Sets the stock (scanner or adjust panel).
+  adjust(id, newStock, reason, note) {
+    return this.call('adjust_stock', { p_item_id: Number(id), p_new_stock: newStock, p_reason: reason, p_note: note || null });
+  },
+
+  removeItems(ids) {
+    return this.call('delete_items', { p_ids: ids.map(Number) });
+  },
+
+  // Reverses audit entries (newest first). The undo is itself recorded in the audit trail.
+  undo(ids) {
+    return this.call('undo_changes', { p_ids: ids.map(Number) });
   },
 
   async removeAudit(ids) {
@@ -123,12 +132,13 @@ const DB = {
 function dbMessage(error) {
   const text = (error && error.message) || String(error);
   if (error && error.code === '23505') {
+    if (/^Another item/.test(text)) return text;
     if (/barcode/.test(text)) return 'Another item already uses this barcode.';
     if (/categories/.test(text)) return 'A category with this name already exists.';
     return 'This already exists.';
   }
   if (error && error.code === '23503') return 'This is still in use, so it cannot be deleted.';
-  if (error && error.code === '42501') return 'You do not have permission to do this.';
+  if (error && error.code === '42501') return /row-level security|permission denied/i.test(text) ? 'You do not have permission to do this.' : text;
   if (/failed to fetch|network|load failed/i.test(text)) return 'Could not reach the server. Check your internet connection and try again.';
   return text;
 }
