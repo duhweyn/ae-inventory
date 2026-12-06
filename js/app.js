@@ -760,7 +760,7 @@ function adjustPanel(id) {
       </div>
       <div class="qty">
         <button type="button" data-act="step" data-step="-1" aria-label="Decrease" style="color:var(--gray)">${ICONS.minus}</button>
-        <input name="qty" inputmode="decimal" value="2" aria-label="Quantity">
+        <input name="qty" inputmode="decimal" value="0" aria-label="Quantity">
         <button type="button" data-act="step" data-step="1" aria-label="Increase" style="color:var(--gray)">${ICONS.plus}</button>
       </div>
       ${choices.length > 1 ? `<div class="chips adjust-units" role="group" aria-label="Amount in">${choices.map((c, n) =>
@@ -984,6 +984,7 @@ const submits = {
     const value = newStock();
     if (value === null) { $('.error', form).textContent = 'Enter a quantity that does not make the stock negative.'; return; }
     const item = DB.item(adjusting.id), before = item.stock;
+    if (value === before) { $('.error', form).textContent = 'Enter an amount first. The stock would not change.'; return; }
     // An amount typed in another unit is kept in the note: "2 crate" (= 24 L).
     const typed = adjusting.toItem !== 1 ? `${$('[name=qty]', form).value} ${adjusting.unit}` : '';
     const note = [typed, data.note.trim()].filter(Boolean).join(' · ');
