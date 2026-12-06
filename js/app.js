@@ -446,7 +446,7 @@ function itemScreen(id) {
       ${kv('Barcode', i.barcode || 'None', 'small-value')}
       ${i.packs.length ? kv('Pack Sizes', packText(i), 'small-value') : ''}
       ${kv('Last Updated', longDate(i.updated))}
-      ${canEdit() ? `<div class="kv"><button class="text-btn" data-act="item-form" data-id="${i.id}">Edit</button></div>` : ''}
+      <div class="kv btns"><button class="text-btn" data-act="adjust-item" data-id="${i.id}">Adjust</button>${canEdit() ? `<button class="text-btn" data-act="item-form" data-id="${i.id}">Edit</button>` : ''}</div>
     </div>
     <div class="card"><h3>${isOwner() ? 'Recent changes' : 'Your recent changes'}</h3><div class="rows">
       ${changes.map(a => changeRow(a, false)).join('') || empty('No changes yet')}
@@ -873,6 +873,7 @@ const actions = {
   },
   'sel-cancel': () => endSelect(),
   'item-form': el => itemForm(el.dataset.id),
+  'adjust-item': el => adjustPanel(el.dataset.id),
   'open-employee': el => employeeDialog(el.dataset.id),
   'employee-password': el => passwordDialog(el.dataset.id),
   async 'employee-active'(el) {

@@ -225,6 +225,16 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .primary,.text-btn,.round,.pager button,.qty button,.modes button{transition:transform .1s,background .15s,opacity .15s,color .15s,border-color .15s}
 .primary:active,.text-btn:active,.qty button:active{transform:scale(.96)}
 .item{transition:background .15s}
+/* text-only buttons: a soft tint of their own colour while pressed */
+.text-btn,.link{border-radius:4px}
+.text-btn:active{background:#d27d2d26}
+.text-btn.gray:active{background:#75757526}
+.text-btn.red:active{background:#e5393526}
+.link{transition:background .15s,transform .1s}
+.link:active{background:#039be526;transform:scale(.96)}
+.primary:active{background:#b86a22}
+.pager button:active{background:var(--bg)}
+.kv.btns{justify-content:flex-end;gap:10px}
 .item:active{background:var(--bg)}
 .tabs button{transition:background .15s}
 .tabs button:active{background:var(--bg)}
