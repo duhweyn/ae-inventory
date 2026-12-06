@@ -30,7 +30,7 @@ const DB = {
       sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, pack_sizes, updated_at, category_id').order('name').then(check),
       sb.from('stock_changes').select('id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, changed_by_name, created_at, profiles(full_name)')
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
-      sb.from('profiles').select('id, full_name, username, role, active').order('full_name').then(check),
+      sb.from('profiles').select('id, full_name, username, role, active, email_alerts').order('full_name').then(check),
       sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
     ]);
     // A deactivated or removed person can no longer read their business.
@@ -61,7 +61,7 @@ const DB = {
     // Staff can read only their own profile, so the list stays empty for them (the Employees screen is owner-only).
     this.employees = isOwner() ? people.map(p => ({
       id: p.id, name: p.full_name, username: p.username, active: p.active,
-      owner: p.role === 'owner', me: p.id === user.id,
+      owner: p.role === 'owner', me: p.id === user.id, alerts: !!p.email_alerts,
       role: (p.role === 'owner' ? 'Owner' : 'Staff') + (p.active ? '' : ' - Inactive')
     })) : [];
     this.chart = chart.map(c => ({ day: c.day, changes: c.changes }));
@@ -129,16 +129,27 @@ const DB = {
   },
 
   // Staff logins are made and changed by the manage-staff server function (owner only).
-  async staff(action, body = {}, reload = true) {
-    const { data, error } = await sb.functions.invoke('manage-staff', { body: { action, ...body } });
+  async fn(name, body) {
+    const { data, error } = await sb.functions.invoke(name, { body });
     if (error) {
       let message = error.message;
       try { const answer = await error.context.json(); if (answer && answer.error) message = answer.error; } catch { }
       throw Object.assign(new Error(message), { code: 'staff' });
     }
+    return data;
+  },
+  async staff(action, body = {}, reload = true) {
+    const data = await this.fn('manage-staff', { action, ...body });
     if (reload) await this.load();
     return data;
   },
+
+  // Who gets the daily stock email, and a test send to the signed-in owner.
+  async setAlerts(id, on) {
+    await this.changed(sb.from('profiles').update({ email_alerts: on }).eq('id', id));
+    await this.load();
+  },
+  testAlert() { return this.fn('send-alerts', { action: 'test' }); },
 
   async setStaffEditing(on) {
     await this.changed(sb.from('businesses').update({ staff_can_edit: on }).eq('id', user.businessId));

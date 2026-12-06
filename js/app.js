@@ -503,7 +503,9 @@ function employeesScreen() {
     ${rows.map(e => sRow('employee', e.id, `<button class="item" data-act="open-employee" data-id="${e.id}"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end ${e.active ? '' : 'bad'}">${esc(e.me ? 'Owner (you)' : e.role)}</div></button>`, !e.me)).join('')}
   </div>${pager}</div>
   <div class="card form"><label class="check field"><input type="checkbox" data-staff-editing ${user.staffCanEdit ? 'checked' : ''}>Staff can add, edit and delete items</label>
-    <p class="note">When this is off, staff can still adjust stock and scan barcodes.</p><p class="error" role="alert" id="staff-edit-error"></p></div>`);
+    <p class="note">When this is off, staff can still adjust stock and scan barcodes.</p><p class="error" role="alert" id="staff-edit-error"></p></div>
+  <div class="card form"><p class="note" style="padding-left:10px">A daily email at 8:00 AM lists items that are out, low, expired or expiring. Tap a person above to choose who gets it.</p>
+    <div class="actions"><button class="text-btn" data-act="test-alert">Send me a test email</button></div></div>`);
 }
 
 // One employee: details, and the owner's tools for that person.
@@ -517,6 +519,7 @@ function employeeDialog(id) {
     ${kv('Role', esc(e.role))}
     ${kv('Email', '<span id="emp-email">…</span>')}
     ${kv('Last login', '<span id="emp-login">…</span>')}
+    <label class="check field"><input type="checkbox" data-alerts="${esc(e.id)}" ${e.alerts ? 'checked' : ''}>Email stock alerts every morning</label>
     <p class="error" role="alert"></p>
     ${e.me ? '<p class="note">This is you. Change your own login in Account.</p>' : `<div class="actions">
       <button class="text-btn" data-act="employee-active" data-id="${esc(e.id)}" data-on="${e.active ? '' : '1'}">${e.active ? 'Deactivate' : 'Reactivate'}</button>
@@ -874,6 +877,12 @@ const actions = {
   'sel-cancel': () => endSelect(),
   'item-form': el => itemForm(el.dataset.id),
   'adjust-item': el => adjustPanel(el.dataset.id),
+  async 'test-alert'(el) {
+    el.disabled = true;
+    try { const r = await DB.testAlert(); showUndo(null, r && r.sent ? `Test email sent to ${r.to}` : 'No email was sent'); }
+    catch (error) { console.error(error); alert('Could not send. ' + dbMessage(error)); }
+    el.disabled = false;
+  },
   'open-employee': el => employeeDialog(el.dataset.id),
   'employee-password': el => passwordDialog(el.dataset.id),
   async 'employee-active'(el) {
@@ -1095,6 +1104,12 @@ document.addEventListener('change', e => {
     if (!t.value) set.clear(); else if (t.checked) set.add(t.value); else set.delete(t.value);
     view[key] = [...set]; view.page = 1; view.swap = '.rows'; draw();
   } else if (t.name === 'noExpiry') syncExpiry();
+  else if (t.matches('[data-alerts]')) {
+    t.disabled = true;
+    DB.setAlerts(t.dataset.alerts, t.checked)
+      .catch(error => { console.error(error); t.checked = !t.checked; const m = $('.error', t.closest('.dialog')); if (m) m.textContent = dbMessage(error); })
+      .finally(() => { t.disabled = false; });
+  }
   else if (t.matches('[data-staff-editing]')) {
     t.disabled = true;
     DB.setStaffEditing(t.checked).then(() => showUndo(null, t.checked ? 'Staff can edit items' : 'Staff can only adjust stock'))
