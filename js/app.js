@@ -206,8 +206,8 @@ async function deleteSelected() {
   const kind = keys[0].split(':')[0];
   const ids = keys.map(k => k.slice(kind.length + 1));
   const noun = NOUNS[kind][ids.length === 1 ? 0 : 1];
-  if (kind === 'employee') return alert('Removing employees will be connected to the database in a later step.');
-  if (!confirm(`Delete ${ids.length === 1 ? 'this' : ids.length} ${noun}?`)) return;
+  const warning = kind === 'employee' ? ` They will no longer be able to log in. Their changes stay in the audit trail.` : '';
+  if (!confirm(`Delete ${ids.length === 1 ? 'this' : ids.length} ${noun}?${warning}`)) return;
   const skipped = [];
   let todo = ids, deletedIds = null;
   if (kind === 'category') todo = ids.filter(c => DB.items.some(i => i.category === c) ? !skipped.push(`${c} (still has items)`) : true);
@@ -217,6 +217,7 @@ async function deleteSelected() {
     if (todo.length && kind === 'item') deletedIds = await DB.removeItems(todo);
     else if (todo.length && kind === 'audit') await DB.removeAudit(todo);
     else if (todo.length && kind === 'category') await DB.removeCategories(todo);
+    else if (todo.length && kind === 'employee') await DB.staff('remove', { ids: todo });
   } catch (error) {
     console.error(error);
     if (bar) $$('button', bar).forEach(b => { b.disabled = false; });
@@ -495,12 +496,58 @@ function auditScreen() {
 }
 
 function employeesScreen() {
-  view.keys = DB.employees.map(e => 'employee:' + e.username);
+  view.keys = DB.employees.filter(e => !e.me).map(e => 'employee:' + e.id);
   const { rows, pager } = paginate(DB.employees);
   shell('Employees', `<div class="card"><div class="rows">
     <div class="addrow"><button class="text-btn" data-act="employee-form">Add employee</button></div>
-    ${rows.map(e => sRow('employee', e.username, `<div class="item"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end">${esc(e.role)}</div></div>`)).join('')}
-  </div>${pager}</div>`);
+    ${rows.map(e => sRow('employee', e.id, `<button class="item" data-act="open-employee" data-id="${e.id}"><div>${esc(e.name)}<small>${esc(e.username)}</small></div><div class="end ${e.active ? '' : 'bad'}">${esc(e.me ? 'Owner (you)' : e.role)}</div></button>`, !e.me)).join('')}
+  </div>${pager}</div>
+  <div class="card form"><label class="check field"><input type="checkbox" data-staff-editing ${user.staffCanEdit ? 'checked' : ''}>Staff can add, edit and delete items</label>
+    <p class="note">When this is off, staff can still adjust stock and scan barcodes.</p><p class="error" role="alert" id="staff-edit-error"></p></div>`);
+}
+
+// One employee: details, and the owner's tools for that person.
+function employeeDialog(id) {
+  const e = DB.employees.find(x => x.id === id);
+  if (!e) return;
+  const kv = (k, v) => `<div class="kv"><span>${k}</span><span>${v}</span></div>`;
+  dialog(`<div class="entry" data-employee="${esc(e.id)}">
+    <h3>${esc(e.name)}</h3>
+    ${kv('Username', esc(e.username))}
+    ${kv('Role', esc(e.role))}
+    ${kv('Email', '<span id="emp-email">…</span>')}
+    ${kv('Last login', '<span id="emp-login">…</span>')}
+    <p class="error" role="alert"></p>
+    ${e.me ? '<p class="note">This is you. Change your own login in Account.</p>' : `<div class="actions">
+      <button class="text-btn" data-act="employee-active" data-id="${esc(e.id)}" data-on="${e.active ? '' : '1'}">${e.active ? 'Deactivate' : 'Reactivate'}</button>
+      <button class="text-btn" data-act="employee-password" data-id="${esc(e.id)}">Reset password</button>
+      <button class="text-btn red" data-act="employee-remove" data-id="${esc(e.id)}">Remove</button>
+    </div>`}
+    <div class="actions"><button type="button" class="text-btn gray" data-act="close">Close</button></div>
+  </div>`);
+  if (e.me) { $('#emp-email', layers).textContent = user.email; $('#emp-login', layers).textContent = 'Now'; return; }
+  DB.staff('info', { id: e.id }, false).then(info => {
+    const email = $('#emp-email', layers), login = $('#emp-login', layers);
+    if (!email || email.closest('[data-employee]').dataset.employee !== e.id) return;
+    email.textContent = info.email || '';
+    login.textContent = info.last_sign_in_at ? new Date(info.last_sign_in_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Never';
+  }).catch(error => {
+    console.error(error);
+    const email = $('#emp-email', layers);
+    if (email) { email.textContent = '-'; $('#emp-login', layers).textContent = '-'; }
+  });
+}
+
+function passwordDialog(id) {
+  const e = DB.employees.find(x => x.id === id);
+  if (!e) return;
+  dialog(`<form data-form="staffpassword" data-id="${esc(e.id)}">
+    <p class="note">Choose a new password for ${esc(e.name)}. Tell them in person; they can change it in Account.</p>
+    ${field('New Password', 'password', 'type="password" autocomplete="new-password" minlength="8"', true)}
+    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password" minlength="8"', true)}
+    <p class="error" role="alert"></p>
+    ${saveCancel()}
+  </form>`);
 }
 
 const field = (label, name, attrs = '', required = false) =>
@@ -772,11 +819,11 @@ function syncExpiry() {
 function employeeForm() {
   dialog(`<form data-form="employee">
     ${field('Full Name', 'name', 'placeholder="Dwayne Basterechia"', true)}
-    ${field('Username', 'username', 'placeholder="dwaynedaboss"', true)}
+    ${field('Username', 'username', 'placeholder="dwaynedaboss" autocapitalize="none" autocomplete="off" maxlength="30"', true)}
     ${field('Email', 'email', 'type="email" placeholder="name@example.com"', true)}
-    ${field('Password', 'password', 'type="password" autocomplete="new-password"', true)}
-    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password"', true)}
-    <label class="field"><span>Role <em>*</em></span><select name="role" required><option value="">Role</option><option>Owner</option><option>Staff</option></select></label>
+    ${field('Password', 'password', 'type="password" autocomplete="new-password" minlength="8"', true)}
+    ${field('Confirm Password', 'confirm', 'type="password" autocomplete="new-password" minlength="8"', true)}
+    <label class="field"><span>Role <em>*</em></span><select name="role" required><option value="">Role</option><option>Staff</option><option>Owner</option></select></label>
     <p class="error" role="alert"></p>
     ${saveCancel()}
   </form>`);
@@ -826,6 +873,35 @@ const actions = {
   },
   'sel-cancel': () => endSelect(),
   'item-form': el => itemForm(el.dataset.id),
+  'open-employee': el => employeeDialog(el.dataset.id),
+  'employee-password': el => passwordDialog(el.dataset.id),
+  async 'employee-active'(el) {
+    const box = el.closest('.dialog'), on = !!el.dataset.on;
+    $$('button', box).forEach(b => { b.disabled = true; });
+    try { await DB.staff('set_active', { id: el.dataset.id, active: on }); }
+    catch (error) {
+      console.error(error);
+      $$('button', box).forEach(b => { b.disabled = false; });
+      $('.error', box).textContent = dbMessage(error);
+      return;
+    }
+    dismissLayers(); draw();
+    showUndo(null, on ? 'Employee can log in again' : 'Employee deactivated');
+  },
+  async 'employee-remove'(el) {
+    if (!confirm('Delete this employee? They will no longer be able to log in. Their changes stay in the audit trail.')) return;
+    const box = el.closest('.dialog');
+    $$('button', box).forEach(b => { b.disabled = true; });
+    try { await DB.staff('remove', { ids: [el.dataset.id] }); }
+    catch (error) {
+      console.error(error);
+      $$('button', box).forEach(b => { b.disabled = false; });
+      $('.error', box).textContent = dbMessage(error);
+      return;
+    }
+    dismissLayers(); draw();
+    showUndo(null, 'Employee deleted');
+  },
   'category-form': categoryForm,
   'employee-form': employeeForm,
   scan: scanner,
@@ -916,9 +992,24 @@ const submits = {
     dismissLayers(); draw();
     showUndo(ids, `${item.name}: ${before} → ${value} ${item.unit}`);
   },
-  employee(form, data) {
-    if (data.password !== data.confirm) { $('.error', form).textContent = 'Passwords do not match.'; return; }
-    $('.error', form).textContent = 'Adding employees will be connected to the database in a later step.';
+  async employee(form, data) {
+    const message = $('.error', form);
+    if (data.password.length < 8) { message.textContent = 'Password must be at least 8 characters.'; return; }
+    if (data.password !== data.confirm) { message.textContent = 'Passwords do not match.'; return; }
+    if (await saving(form, () => DB.staff('create', {
+      full_name: data.name, username: data.username, email: data.email, password: data.password, role: data.role }))) {
+      dismissLayers(); draw();
+      showUndo(null, `${data.name.trim()} added`);
+    }
+  },
+  async staffpassword(form, data) {
+    const message = $('.error', form);
+    if (data.password.length < 8) { message.textContent = 'Password must be at least 8 characters.'; return; }
+    if (data.password !== data.confirm) { message.textContent = 'Passwords do not match.'; return; }
+    if (await saving(form, () => DB.staff('reset_password', { id: form.dataset.id, password: data.password }, false))) {
+      dismissLayers();
+      showUndo(null, 'Password changed');
+    }
   },
   async category(form, data) {
     const name = data.name.trim();
@@ -1002,6 +1093,12 @@ document.addEventListener('change', e => {
     if (!t.value) set.clear(); else if (t.checked) set.add(t.value); else set.delete(t.value);
     view[key] = [...set]; view.page = 1; view.swap = '.rows'; draw();
   } else if (t.name === 'noExpiry') syncExpiry();
+  else if (t.matches('[data-staff-editing]')) {
+    t.disabled = true;
+    DB.setStaffEditing(t.checked).then(() => showUndo(null, t.checked ? 'Staff can edit items' : 'Staff can only adjust stock'))
+      .catch(error => { console.error(error); t.checked = !t.checked; $('#staff-edit-error').textContent = dbMessage(error); })
+      .finally(() => { t.disabled = false; });
+  }
 });
 
 /* ---------- router ---------- */
@@ -1068,7 +1165,12 @@ window.addEventListener('hashchange', render);
 const DATA_SCREENS = ['summary', 'items', 'item', 'categories', 'audit', 'employees'];
 document.addEventListener('visibilitychange', async () => {
   if (document.hidden || !user || user.guest) return;
-  try { await DB.load(); } catch (error) { console.error(error); return; }
+  try { await DB.load(); } catch (error) {
+    console.error(error);
+    // The owner deactivated or removed this person while the app was open.
+    if (error.code === 'inactive') { try { await sb.auth.signOut(); } catch { } alert(error.message); go('/login'); }
+    return;
+  }
   // Redraw unless a form, drawer or selection is open, so nothing being typed is lost.
   if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel) draw();
 });

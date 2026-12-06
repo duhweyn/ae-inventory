@@ -1,7 +1,7 @@
 /* Your business's data, kept in Supabase (loaded after supabase.js, before app.js).
    DB holds a copy of the signed-in business's categories, items, audit trail and employees, so the screens can read it
    straight away. DB.load() fills it at sign-in, and every change is saved to Supabase first, then the copy is reloaded.
-   The database's access rules decide what each person can see and change: staff get an empty audit trail and employee list. */
+   The database's access rules decide what each person can see and change: staff see only their own audit entries and no employee list. */
 
 // Today's date in this device's time zone, as YYYY-MM-DD.
 const localIso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
@@ -14,7 +14,7 @@ const DB = {
   items: [],        // { id, name, category, categoryId, stock, unit, reorder, expiry, barcode, packs: [{ unit, size }], updated }
   audit: [],        // { id, itemId, item, kind, reason, note, who, whoId, date, time, from, to, unit, changes, undoOf, undoneBy }, newest first
                     // the owner gets everyone's entries; staff get only their own
-  employees: [],    // { id, name, username, role, active }
+  employees: [],    // { id, name, username, role, active, owner, me } (owner only)
   chart: [],        // { day, changes } for the last 7 days, oldest first
 
   reset() {
@@ -24,14 +24,19 @@ const DB = {
   // Reads everything for the signed-in business. Throws when Supabase answers with an error.
   async load() {
     const check = ({ data, error }) => { if (error) throw error; return data || []; };
-    const [cats, items, audit, people, chart] = await Promise.all([
+    const [business, cats, items, audit, people, chart] = await Promise.all([
+      sb.from('businesses').select('name, staff_can_edit').maybeSingle().then(r => { if (r.error) throw r.error; return r.data; }),
       sb.from('categories').select('id, name').order('name').then(check),
       sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, pack_sizes, updated_at, category_id').order('name').then(check),
-      sb.from('stock_changes').select('id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, created_at, profiles(full_name)')
+      sb.from('stock_changes').select('id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, changed_by_name, created_at, profiles(full_name)')
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
       sb.from('profiles').select('id, full_name, username, role, active').order('full_name').then(check),
       sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
     ]);
+    // A deactivated or removed person can no longer read their business.
+    if (!business) throw Object.assign(new Error('This account has been deactivated. Ask the owner of the business.'), { code: 'inactive' });
+    user.business = business.name;
+    user.staffCanEdit = business.staff_can_edit !== false;   // the owner may have changed it since sign-in
     const catName = {};
     cats.forEach(c => { catName[c.id] = c.name; });
     this.categories = cats.map(c => c.name);
@@ -47,7 +52,7 @@ const DB = {
       const at = new Date(a.created_at);
       return {
         id: a.id, itemId: a.item_ref, item: nameNow[a.item_ref] || a.item_name, kind: a.kind, reason: a.reason, note: a.note || '',
-        who: a.profiles ? a.profiles.full_name.split(/\s+/)[0] : 'Former employee', whoId: a.changed_by,
+        who: ((a.profiles && a.profiles.full_name) || a.changed_by_name || 'Former employee').split(/\s+/)[0], whoId: a.changed_by,
         date: localIso(at), time: at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
         from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit, changes: a.changes || {},
         undoOf: a.undo_of, undoneBy: a.undone_by
@@ -56,7 +61,8 @@ const DB = {
     // Staff can read only their own profile, so the list stays empty for them (the Employees screen is owner-only).
     this.employees = isOwner() ? people.map(p => ({
       id: p.id, name: p.full_name, username: p.username, active: p.active,
-      role: p.role === 'owner' ? 'Owner' : p.active ? 'Staff' : 'Staff - Inactive'
+      owner: p.role === 'owner', me: p.id === user.id,
+      role: (p.role === 'owner' ? 'Owner' : 'Staff') + (p.active ? '' : ' - Inactive')
     })) : [];
     this.chart = chart.map(c => ({ day: c.day, changes: c.changes }));
   },
@@ -122,6 +128,23 @@ const DB = {
     await this.load();
   },
 
+  // Staff logins are made and changed by the manage-staff server function (owner only).
+  async staff(action, body = {}, reload = true) {
+    const { data, error } = await sb.functions.invoke('manage-staff', { body: { action, ...body } });
+    if (error) {
+      let message = error.message;
+      try { const answer = await error.context.json(); if (answer && answer.error) message = answer.error; } catch { }
+      throw Object.assign(new Error(message), { code: 'staff' });
+    }
+    if (reload) await this.load();
+    return data;
+  },
+
+  async setStaffEditing(on) {
+    await this.changed(sb.from('businesses').update({ staff_can_edit: on }).eq('id', user.businessId));
+    user.staffCanEdit = on;
+  },
+
   async renameBusiness(name) {
     await this.changed(sb.from('businesses').update({ name }).eq('id', user.businessId));
     user.business = name;
@@ -139,6 +162,6 @@ function dbMessage(error) {
   }
   if (error && error.code === '23503') return 'This is still in use, so it cannot be deleted.';
   if (error && error.code === '42501') return /row-level security|permission denied/i.test(text) ? 'You do not have permission to do this.' : text;
-  if (/failed to fetch|network|load failed/i.test(text)) return 'Could not reach the server. Check your internet connection and try again.';
+  if (/failed to fetch|failed to send|network|load failed/i.test(text)) return 'Could not reach the server. Check your internet connection and try again.';
   return text;
 }

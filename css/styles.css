@@ -280,3 +280,8 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .entry .error:empty{margin:0}
 .note{font-size:14px;line-height:18px;color:var(--gray);padding:10px}
 .content>.note{padding:0 5px}
+
+/* Employees screen */
+.content>.card.form{margin-top:10px;padding:10px}
+.card.form .note{padding:5px 10px 0 38px}
+.entry .actions{flex-wrap:wrap}
