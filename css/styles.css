@@ -234,7 +234,7 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .link:active{background:#039be526;transform:scale(.96)}
 .primary:active{background:#b86a22}
 .pager button:active{background:var(--bg)}
-.kv.btns{justify-content:flex-end;gap:10px}
+.kv.btns{justify-content:flex-start;gap:10px}
 .item:active{background:var(--bg)}
 .tabs button{transition:background .15s}
 .tabs button:active{background:var(--bg)}
