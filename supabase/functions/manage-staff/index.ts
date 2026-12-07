@@ -10,6 +10,7 @@
 //   set_active      { id, active }                                   -> { ok }
 //   reset_password  { id, password }                                 -> { ok }
 //   remove          { ids: [] }                                      -> { removed: [] }
+//   delete_account  { confirm: 'DELETE' }  (any signed-in person)    -> { deleted: 'account' | 'business' }
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const CORS = {
@@ -83,10 +84,35 @@ Deno.serve(async req => {
     const { data: auth, error: authError } = await admin.auth.getUser(token);
     if (authError || !auth.user) throw new Problem('Please log in again.', 401);
     const { data: me } = await admin.from('profiles').select('id, business_id, role, active').eq('id', auth.user.id).maybeSingle();
-    if (!me || !me.active || me.role !== 'owner') throw new Problem('Only the owner can manage employees.', 403);
-
     const body = await req.json().catch(() => ({}));
     const action = text(body.action);
+
+    // Anyone can delete their own account. The last owner deleting theirs deletes the whole business.
+    if (action === 'delete_account') {
+      if (text(body.confirm) !== 'DELETE') throw new Problem('Type DELETE to confirm.');
+      if (!me) {   // a login that never got a business: just remove it
+        const { error } = await admin.auth.admin.deleteUser(auth.user.id);
+        if (error) throw error;
+        return reply({ deleted: 'account' });
+      }
+      const { data: others, error } = await admin.from('profiles').select('id, role, active').eq('business_id', me.business_id).neq('id', me.id);
+      if (error) throw error;
+      const lastOwner = me.role === 'owner' && !others.some(p => p.role === 'owner' && p.active);
+      if (!lastOwner) {
+        const { error: e } = await admin.auth.admin.deleteUser(me.id);   // the profile goes with it; audit entries keep the name
+        if (e) throw e;
+        return reply({ deleted: 'account' });
+      }
+      const { error: purgeError } = await admin.rpc('purge_business', { p_business: me.business_id });
+      if (purgeError) throw purgeError;
+      for (const id of [...others.map(p => p.id), me.id]) {
+        const { error: e } = await admin.auth.admin.deleteUser(id);
+        if (e) console.error('delete login', id, e);
+      }
+      return reply({ deleted: 'business', people: others.length + 1 });
+    }
+
+    if (!me || !me.active || me.role !== 'owner') throw new Problem('Only the owner can manage employees.', 403);
 
     // Someone else in the owner's business (never the owner themself).
     const member = async (id: unknown) => {
