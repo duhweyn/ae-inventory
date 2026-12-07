@@ -110,6 +110,8 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .actions{display:flex;justify-content:flex-end;gap:20px}
 .danger{display:flex;justify-content:space-between;align-items:center;gap:10px;border-top:1px solid var(--line);margin-top:20px;padding:20px 0 10px}
 .danger p{color:var(--gray);margin-top:5px}
+.danger.tight{margin-top:0;border-top:1px solid var(--line)}
+.danger.tight:first-of-type{margin-top:20px}
 
 /* overlays */
 .layer{position:absolute;inset:0;background:#0004;display:flex;z-index:10}
@@ -163,11 +165,6 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .qty input{flex:1;min-width:0;text-align:center;height:30px;border-bottom:1px solid var(--gray);outline:0}
 
 /* sample email notification (centered and capped in width on wide screens) */
-.toast{position:absolute;z-index:11;top:max(10px,env(safe-area-inset-top));left:max(15px,calc(50% - 210px));right:max(15px,calc(50% - 210px));display:flex;gap:15px;padding:10px;border-radius:10px;background:#1e1e1ed9;color:#fff;font-size:14px;line-height:16px;box-shadow:0 4px 12px #0006}
-.toast .mail{width:39px;height:39px;border-radius:50%;background:#fff;display:grid;place-items:center;flex:none}
-.toast small{font-size:12px;display:block;margin-bottom:10px}
-.toast ul{list-style-position:inside;margin:10px 0;font-weight:500}
-.toast button{color:#7abbf4;font-weight:700;margin-right:18px}
 .field.check{display:flex}
 
 /* live camera behind the scan frame */
@@ -195,7 +192,6 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 @keyframes slide-down{from{transform:none}to{transform:translateY(100%)}}
 @keyframes drop-down{from{opacity:0;transform:translateY(-120%)}to{opacity:1;transform:none}}
 @keyframes lift{from{opacity:1;transform:none}to{opacity:0;transform:translateY(-120%)}}
-@keyframes toast-color{from{background:#1f6f8bf2}to{background:#1e1e1ed9}}
 
 /* screen to screen: the old screen is copied into #ghost and dissolves away over the new one */
 #ghost{position:absolute;inset:0;z-index:20;pointer-events:none;animation:fade-out .3s ease-out forwards}
@@ -210,7 +206,6 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .dialog{animation:pop .2s ease-out}
 .sheet{animation:slide-up .25s ease-out}
 .drawer{animation:slide-in .28s cubic-bezier(.2,.8,.2,1)}
-.toast{animation:drop-down .45s cubic-bezier(.2,.8,.2,1),toast-color .6s ease-out}
 .scanner{animation:fade .2s ease-out}
 
 /* overlays out (#layers gets .closing for a moment before it is emptied) */
@@ -219,7 +214,6 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 #layers.closing .drawer{animation:slide-out .25s ease-in forwards}
 #layers.closing .dialog{animation:pop-out .2s ease-in forwards}
 #layers.closing .sheet{animation:slide-down .25s ease-in forwards}
-#layers.closing .toast{animation:lift .28s ease-in forwards}
 
 /* touch feedback */
 .primary,.text-btn,.round,.pager button,.qty button,.modes button{transition:transform .1s,background .15s,opacity .15s,color .15s,border-color .15s}

@@ -2,12 +2,10 @@ const screen = document.getElementById('screen');
 const layers = document.getElementById('layers');
 const phone = document.getElementById('phone');
 const PAGE_SIZE = 10;
-const TOAST_MS = 4500;    // how long the stock alert notification stays before it lifts away
 const TABS = ['low', 'expired', 'ok'];
 
 let user = null;          // signed-in account (set by auth.js)
 let view = {};            // search text, filters and page of the current screen
-let emailShown = false;
 let timers = [];
 let closeTimer;           // finishes the closing animation of the overlays
 const drawerOpen = new Set();   // drawer sections (reports, items) that stay open when the drawer is closed and reopened
@@ -312,7 +310,7 @@ const floatField = (name, type, label, autocomplete, extra = '') =>
   `<div class="line-input"><input id="f-${name}" name="${name}" type="${type}" placeholder=" " autocomplete="${autocomplete}"><label for="f-${name}">${label}</label>${extra}</div>`;
 
 function loginScreen() {
-  user = null; emailShown = false;
+  user = null;
   hideUndo();
   drawerOpen.clear();   // a new sign-in starts with the drawer sections closed
   screen.innerHTML = `<div class="splash"><form data-form="login" novalidate>
@@ -396,14 +394,6 @@ function summaryScreen() {
   }
   view.tabFrom = null;
 
-  // Email-style notification listing the items that need attention, shown once after login (as in Figma).
-  if (!emailShown && alertLines().length) {
-    timers.push(setTimeout(() => {
-      if (layers.innerHTML) return;
-      emailShown = true;
-      showEmail();
-    }, 800));
-  }
 }
 
 function itemsScreen() {
@@ -567,7 +557,9 @@ function accountScreen() {
       <p class="error" role="alert"></p>
       ${saveCancel('back')}
     </form>
-    <div class="danger"><div>Delete Account<p>This will permanently delete your account and all its data.</p></div>
+    <div class="danger tight"><div>Download My Data<p>${isOwner() ? 'Items, audit trail and employees as spreadsheet files.' : 'Items and your changes as spreadsheet files.'}</p></div>
+      <button class="text-btn" data-act="export-dialog">Download</button></div>
+    <div class="danger tight"><div>Delete Account<p>This will permanently delete your account and all its data.</p></div>
       <button class="text-btn red" data-act="delete-account">Delete</button></div>
   </div>`, false);
 }
@@ -602,32 +594,6 @@ function drawer() {
     ${section('items', ICONS.box, 'Items', [['/items', 'All Items'], ['/categories', 'Categories']])}
     ${isOwner() ? `<button class="nav" data-act="nav" data-path="/employees"><i style="color:var(--orange)">${ICONS.badge}</i><span>Employees</span></button>` : ''}
   </nav>`, '');
-}
-
-// Items that are out, low, expired or about to expire, one line each (at most 3).
-function alertLines() {
-  const lines = [];
-  DB.items.forEach(i => {
-    const f = flags(i), left = daysLeft(i);
-    if (f.out) lines.push(`${i.name}: out of stock`);
-    else if (f.low) lines.push(`${i.name}: ${i.stock} ${i.unit} left, reorder level ${i.reorder} ${i.unit}`);
-    if (f.expired) lines.push(`${i.name}: expired`);
-    else if (f.expiring) lines.push(`${i.name}: ${left === 0 ? 'expires today' : `expires in ${left} day${left === 1 ? '' : 's'}`}`);
-  });
-  return lines.slice(0, 3);
-}
-
-function showEmail() {
-  openLayer(`<div class="toast" role="alertdialog" aria-label="Stock alert">
-    <div class="mail" style="color:var(--orange)">${ICONS.mail}</div>
-    <div><small>Gmail · ${esc(user.email)} · now</small><b>AE Inventory</b>
-      <ul>${alertLines().map(line => `<li>${esc(line)}</li>`).join('')}</ul>
-      <button data-act="close">Delete</button><button data-act="close">Mark as read</button><button data-act="close">Reply</button></div>
-  </div>`, '');
-  // As in Figma, the notification lifts away by itself. Touching it keeps it on screen.
-  const hide = setTimeout(dismissLayers, TOAST_MS);
-  timers.push(hide);
-  $('.toast', layers).addEventListener('pointerdown', () => clearTimeout(hide));
 }
 
 /* ---------- barcode scanner (Quagga2) ---------- */
@@ -831,6 +797,23 @@ function employeeForm() {
     ${saveCancel()}
   </form>`);
 }
+// What deleting an account does depends on who is deleting it.
+function deleteAccountDialog() {
+  const others = DB.employees.filter(e => !e.me);
+  const coOwner = others.some(e => e.owner && e.active);
+  let what;
+  if (!isOwner()) what = 'Your login will be deleted. The business and its data stay, and your past changes remain in the audit trail under your name.';
+  else if (coOwner) what = 'Your login will be deleted. The business stays and the other owner keeps full access.';
+  else what = `This permanently deletes ${esc(user.business)}: every item, category and audit entry${others.length ? `, and the ${others.length} employee login${others.length === 1 ? '' : 's'}` : ''}. It cannot be undone.`;
+  dialog(`<form data-form="deleteaccount">
+    <h3 style="padding:5px 10px">Delete account?</h3>
+    <p class="note">${what}</p>
+    <div class="actions" style="justify-content:flex-start"><button type="button" class="text-btn" data-act="export-dialog">Download my data first</button></div>
+    ${field('Type DELETE to confirm', 'confirm', 'autocomplete="off" autocapitalize="characters" placeholder="DELETE"', true)}
+    <p class="error" role="alert"></p>
+    <div class="actions"><button class="text-btn red">Delete</button><button type="button" class="text-btn gray" data-act="close">Cancel</button></div>
+  </form>`);
+}
 function categoryForm() {
   dialog(`<form data-form="category">${field('Category Name', 'name', 'placeholder="Dairy"', true)}<p class="error" role="alert"></p>${saveCancel()}</form>`);
 }
@@ -969,9 +952,7 @@ const actions = {
     draw();
     showUndo(null, 'Change undone');
   },
-  'delete-account'() {
-    if (confirm('Delete this account? (Prototype only: nothing is really deleted.)')) go('/login');
-  }
+  'delete-account': deleteAccountDialog
 };
 
 const submits = {
@@ -1021,6 +1002,15 @@ const submits = {
       dismissLayers();
       showUndo(null, 'Password changed');
     }
+  },
+  async deleteaccount(form, data) {
+    if (data.confirm.trim().toUpperCase() !== 'DELETE') { $('.error', form).textContent = 'Type DELETE to confirm.'; return; }
+    let result;
+    if (!await saving(form, async () => { result = await DB.deleteAccount(); })) return;
+    dismissLayers();
+    try { await sb.auth.signOut({ scope: 'local' }); } catch { }
+    go('/login');
+    setTimeout(() => alert(result && result.deleted === 'business' ? 'Your business and account were deleted.' : 'Your account was deleted.'), 300);
   },
   async category(form, data) {
     const name = data.name.trim();

@@ -8,6 +8,8 @@ const localIso = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 const todayIso = () => localIso(new Date());
 const TIME_ZONE = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Manila'; } catch { return 'Asia/Manila'; } })();
 
+const AUDIT_COLS = 'id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, changed_by_name, created_at, profiles(full_name)';
+
 const DB = {
   categories: [],   // names, A to Z
   categoryIds: {},  // name -> id
@@ -28,7 +30,7 @@ const DB = {
       sb.from('businesses').select('name, staff_can_edit').maybeSingle().then(r => { if (r.error) throw r.error; return r.data; }),
       sb.from('categories').select('id, name').order('name').then(check),
       sb.from('items').select('id, name, unit, stock, reorder_level, expiry, barcode, pack_sizes, updated_at, category_id').order('name').then(check),
-      sb.from('stock_changes').select('id, item_ref, item_name, kind, reason, note, from_qty, to_qty, unit, changes, undo_of, undone_by, changed_by, changed_by_name, created_at, profiles(full_name)')
+      sb.from('stock_changes').select(AUDIT_COLS)
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
       sb.from('profiles').select('id, full_name, username, role, active, email_alerts').order('full_name').then(check),
       sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
@@ -48,16 +50,7 @@ const DB = {
       packs: (i.pack_sizes || []).map(p => ({ unit: p.unit, size: Number(p.size) }))
     }));
     const nameNow = Object.fromEntries(this.items.map(i => [i.id, i.name]));
-    this.audit = audit.map(a => {
-      const at = new Date(a.created_at);
-      return {
-        id: a.id, itemId: a.item_ref, item: nameNow[a.item_ref] || a.item_name, kind: a.kind, reason: a.reason, note: a.note || '',
-        who: ((a.profiles && a.profiles.full_name) || a.changed_by_name || 'Former employee').split(/\s+/)[0], whoId: a.changed_by,
-        date: localIso(at), time: at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-        from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit, changes: a.changes || {},
-        undoOf: a.undo_of, undoneBy: a.undone_by
-      };
-    });
+    this.audit = audit.map(a => this.auditRow(a, nameNow));
     // Staff can read only their own profile, so the list stays empty for them (the Employees screen is owner-only).
     this.employees = isOwner() ? people.map(p => ({
       id: p.id, name: p.full_name, username: p.username, active: p.active,
@@ -68,6 +61,31 @@ const DB = {
   },
 
   item(id) { return this.items.find(i => i.id === Number(id)); },
+
+  // One stock_changes row from the database, as the screens use it.
+  auditRow(a, nameNow = {}) {
+    const at = new Date(a.created_at);
+    return {
+      id: a.id, itemId: a.item_ref, item: nameNow[a.item_ref] || a.item_name, kind: a.kind, reason: a.reason, note: a.note || '',
+      who: ((a.profiles && a.profiles.full_name) || a.changed_by_name || 'Former employee').split(/\s+/)[0], whoId: a.changed_by,
+      date: localIso(at), time: at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+      from: Number(a.from_qty), to: Number(a.to_qty), unit: a.unit, changes: a.changes || {},
+      undoOf: a.undo_of, undoneBy: a.undone_by
+    };
+  },
+
+  // The whole audit trail (the screens only keep the newest 1000), read a page at a time. For "Download my data".
+  async fullAudit() {
+    const nameNow = Object.fromEntries(this.items.map(i => [i.id, i.name])), rows = [];
+    for (let from = 0; ; from += 1000) {
+      const { data, error } = await sb.from('stock_changes').select(AUDIT_COLS)
+        .order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, from + 999);
+      if (error) throw error;
+      rows.push(...data);
+      if (data.length < 1000) break;
+    }
+    return rows.map(a => this.auditRow(a, nameNow));
+  },
 
   // An update or delete that the access rules block changes nothing and returns no error, so the rows are counted.
   async changed(query) {
@@ -143,6 +161,9 @@ const DB = {
     if (reload) await this.load();
     return data;
   },
+
+  // Deletes the signed-in person's own account. The last owner deleting theirs deletes the whole business.
+  deleteAccount() { return this.fn('manage-staff', { action: 'delete_account', confirm: 'DELETE' }); },
 
   // Who gets the daily stock email, and a test send to the signed-in owner.
   async setAlerts(id, on) {
