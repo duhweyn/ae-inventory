@@ -369,8 +369,8 @@ function summaryScreen() {
         ${tab('ok', 'In Stock', `of ${DB.items.length} item${DB.items.length === 1 ? '' : 's'}`, 'accent')}
         <i class="ink" style="transform:translateX(${TABS.indexOf(view.tab) * 100}%)"></i>
       </div>
-      <div class="rows">${rows.map(i => sRow('item', i.id, `<div class="item"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
-        <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></div>`, false)).join('') || empty('No items')}</div>
+      <div class="rows">${rows.map(i => sRow('item', i.id, `<button class="item" data-act="open-item" data-id="${i.id}"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
+        <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></button>`, false)).join('') || empty('No items')}</div>
       ${pager}
     </div>
     <div class="card chart">Stock changes
