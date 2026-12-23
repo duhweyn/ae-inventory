@@ -290,3 +290,13 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 .content>.card.form{margin-top:10px;padding:10px}
 .card.form .note{padding:5px 10px 0 38px}
 .entry .actions{flex-wrap:wrap}
+
+/* Stock Summary: the table and the chart can swap places (drag the handle at the top of a card) */
+[data-card]{transition:transform .2s ease,box-shadow .2s ease;position:relative}
+[data-card].dragging{transition:box-shadow .15s;z-index:5;box-shadow:0 10px 26px #0005}
+.grip{display:grid;place-items:center;height:26px;width:100%;cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.grip i{display:block;width:38px;height:4px;border-radius:2px;background:#cfcfcf}
+.grip:hover i,.grip:focus-visible i{background:var(--orange)}
+.grip:focus-visible{outline:2px solid var(--orange);outline-offset:-2px;border-radius:3px}
+[data-card].dragging .grip{cursor:grabbing}
+.chart .grip{margin:-15px -15px -3px;width:calc(100% + 30px)}

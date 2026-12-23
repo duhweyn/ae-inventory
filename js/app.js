@@ -331,6 +331,27 @@ function loadingScreen() {
   timers.push(setTimeout(() => go('/summary'), 900));
 }
 
+// The table and the chart on the Stock Summary can swap places. The choice is remembered on this device.
+const ORDER_KEY = 'ae-summary-order';
+let summaryOrderNow = null;
+function summaryOrder() {
+  if (summaryOrderNow) return [...summaryOrderNow];
+  try {
+    const saved = (localStorage.getItem(ORDER_KEY) || '').split(',');
+    if (saved.length === 2 && saved.includes('table') && saved.includes('chart')) return saved;
+  } catch { }
+  return ['table', 'chart'];
+}
+function moveSummaryCard(key, step) {
+  const order = summaryOrder(), from = order.indexOf(key), to = from + step;
+  if (from < 0 || to < 0 || to > 1) return false;
+  [order[from], order[to]] = [order[to], order[from]];
+  summaryOrderNow = order;
+  try { localStorage.setItem(ORDER_KEY, order.join(',')); } catch { }
+  return true;
+}
+const grip = (key, name) => `<div class="grip" role="button" tabindex="0" data-grip="${key}" aria-label="Move the ${name}. Drag it up or down, or use the arrow keys."><i></i></div>`;
+
 function summaryScreen() {
   view.tab = view.tab || 'low';
   const groups = {
@@ -355,14 +376,8 @@ function summaryScreen() {
   const x = n => 33 + n * 48, y = v => 132 - v * 124 / top;
   const points = values.map((v, n) => `${x(n)},${y(v)}`).join(' ');
 
-  shell('Stock Summary', `
-    <div class="card week">
-      <button data-act="week" data-step="1" aria-label="Previous week" ${DB.week >= MAX_WEEKS_BACK ? 'disabled' : ''}><i style="color:var(--gray)">${ICONS.prev}</i></button>
-      <span>${label(days[0])} ${days[0].getFullYear()} - ${label(days[6])} ${days[6].getFullYear()}</span>
-      <button data-act="week" data-step="-1" aria-label="Next week" ${DB.week <= 0 ? 'disabled' : ''}><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
-    </div>
-    ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
-    <div class="card">
+  const cards = {
+    table: `<div class="card" data-card="table">${grip('table', 'table')}
       <div class="tabs">
         ${tab('low', 'Low Stock', `${DB.items.filter(i => flags(i).out).length} out of stock`, 'bad')}
         ${tab('expired', 'Expired', `${DB.items.filter(i => flags(i).expiring).length} expiring`, 'bad')}
@@ -372,8 +387,8 @@ function summaryScreen() {
       <div class="rows">${rows.map(i => sRow('item', i.id, `<button class="item" data-act="open-item" data-id="${i.id}"><div>${esc(i.name)}<small>${esc(i.category)}</small></div>
         <div class="end status">${amount(i)}${view.tab === 'ok' ? '' : statusHtml(i, true)}</div></button>`, false)).join('') || empty('No items')}</div>
       ${pager}
-    </div>
-    <div class="card chart">Stock changes
+    </div>`,
+    chart: `<div class="card chart" data-card="chart">${grip('chart', 'chart')}Stock changes
       <svg viewBox="0 0 340 185" role="img" aria-label="Stock changes per day">
         <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d27d2d" stop-opacity=".45"/><stop offset="1" stop-color="#d27d2d" stop-opacity="0"/></linearGradient></defs>
         ${ticks.map(v => `<text x="0" y="${y(v) + 4}">${v}</text><line x1="20" x2="340" y1="${y(v)}" y2="${y(v)}" stroke="#bbb"/>`).join('')}
@@ -382,7 +397,16 @@ function summaryScreen() {
         ${values.map((v, n) => `<circle cx="${x(n)}" cy="${y(v)}" r="6" fill="#fff" stroke="#d27d2d"/>`).join('')}
         ${days.map((d, n) => `<text transform="translate(${x(n) + 8} 152) rotate(-35)" text-anchor="end">${label(d)}.</text>`).join('')}
       </svg>
-    </div>`);
+    </div>`
+  };
+  shell('Stock Summary', `
+    <div class="card week">
+      <button data-act="week" data-step="1" aria-label="Previous week" ${DB.week >= MAX_WEEKS_BACK ? 'disabled' : ''}><i style="color:var(--gray)">${ICONS.prev}</i></button>
+      <span>${label(days[0])} ${days[0].getFullYear()} - ${label(days[6])} ${days[6].getFullYear()}</span>
+      <button data-act="week" data-step="-1" aria-label="Next week" ${DB.week <= 0 ? 'disabled' : ''}><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
+    </div>
+    ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
+    ${summaryOrder().map(key => cards[key]).join('')}`);
 
   // The tab underline slides from the tab that was open before to the new one.
   if (view.tabFrom && view.tabFrom !== view.tab) {
@@ -1068,6 +1092,45 @@ document.addEventListener('pointercancel', cancelPress);
 document.addEventListener('contextmenu', e => { if (e.target.closest('.srow')) e.preventDefault(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && view.sel) endSelect(); });
 document.addEventListener('dragstart', e => e.preventDefault());
+// Drag a card by its handle to swap the table and the chart. While dragging, the other card slides out of the way.
+let dragging = null;
+document.addEventListener('pointerdown', e => {
+  const handle = e.target.closest('.grip');
+  if (!handle || e.button > 0 || dragging) return;
+  const card = handle.closest('[data-card]'), other = $$('[data-card]').find(c => c !== card);
+  if (!card || !other) return;
+  e.preventDefault();
+  const a = card.getBoundingClientRect(), o = other.getBoundingClientRect(), below = o.top > a.top;
+  dragging = { id: e.pointerId, handle, card, other, y: e.clientY, a, o, below, crossed: false, gap: below ? o.top - a.bottom : a.top - o.bottom };
+  try { handle.setPointerCapture(e.pointerId); } catch { }
+  card.classList.add('dragging');
+});
+document.addEventListener('pointermove', e => {
+  if (!dragging || e.pointerId !== dragging.id) return;
+  const d = dragging, dy = e.clientY - d.y, center = d.a.top + d.a.height / 2 + dy, otherCenter = d.o.top + d.o.height / 2;
+  d.card.style.transform = `translateY(${dy}px)`;
+  d.crossed = d.below ? center > otherCenter : center < otherCenter;
+  d.other.style.transform = d.crossed ? `translateY(${(d.below ? -1 : 1) * (d.a.height + d.gap)}px)` : '';
+});
+function endDrag(e, cancelled) {
+  if (!dragging || e.pointerId !== dragging.id) return;
+  const d = dragging;
+  dragging = null;
+  d.card.classList.remove('dragging');
+  d.card.style.transform = ''; d.other.style.transform = '';
+  if (!cancelled && d.crossed && moveSummaryCard(d.card.dataset.card, d.below ? 1 : -1)) draw();
+  refreshSoon();   // anything that changed on another phone during the drag
+}
+document.addEventListener('pointerup', e => endDrag(e, false));
+document.addEventListener('pointercancel', e => endDrag(e, true));
+// The same with the keyboard: arrow up or down while the handle is focused.
+document.addEventListener('keydown', e => {
+  const handle = e.target.closest && e.target.closest('.grip');
+  if (!handle || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault();
+  if (moveSummaryCard(handle.dataset.grip, e.key === 'ArrowUp' ? -1 : 1)) { draw(); const again = $(`[data-grip=${handle.dataset.grip}]`); if (again) again.focus(); }
+});
+
 
 document.addEventListener('click', e => {
   if (swallow) { swallow = false; return; }
@@ -1196,7 +1259,7 @@ async function refresh() {
     }
     if (!user || dataSignature() === before) return;
     // Redraw unless a form, drawer or selection is open, so nothing being typed is lost. The data is already up to date.
-    if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel) draw();
+    if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel && !dragging) draw();
   } finally {
     refreshing = false;
     if (refreshAgain) { refreshAgain = false; refresh(); }
