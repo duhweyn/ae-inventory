@@ -17,11 +17,15 @@ const DB = {
   audit: [],        // { id, itemId, item, kind, reason, note, who, whoId, date, time, from, to, unit, changes, undoOf, undoneBy }, newest first
                     // the owner gets everyone's entries; staff get only their own
   employees: [],    // { id, name, username, role, active, owner, me } (owner only)
-  chart: [],        // { day, changes } for the last 7 days, oldest first
+  chart: [],        // { day, changes } for the 7 days of the week on show, oldest first
+  week: 0,          // 0 = the last 7 days ending today, 1 = the 7 days before that, and so on
 
   reset() {
-    this.categories = []; this.categoryIds = {}; this.items = []; this.audit = []; this.employees = []; this.chart = [];
+    this.categories = []; this.categoryIds = {}; this.items = []; this.audit = []; this.employees = []; this.chart = []; this.week = 0;
   },
+
+  // The last day of the week on show, as YYYY-MM-DD (today for week 0).
+  weekEnd() { const d = new Date(); d.setDate(d.getDate() - 7 * this.week); return localIso(d); },
 
   // Reads everything for the signed-in business. Throws when Supabase answers with an error.
   async load() {
@@ -33,7 +37,7 @@ const DB = {
       sb.from('stock_changes').select(AUDIT_COLS)
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
       sb.from('profiles').select('id, full_name, username, role, active, email_alerts').order('full_name').then(check),
-      sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE }).then(check)
+      sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE, p_end: this.weekEnd() }).then(check)
     ]);
     // A deactivated or removed person can no longer read their business.
     if (!business) throw Object.assign(new Error('This account has been deactivated. Ask the owner of the business.'), { code: 'inactive' });
@@ -58,6 +62,15 @@ const DB = {
       role: (p.role === 'owner' ? 'Owner' : 'Staff') + (p.active ? '' : ' - Inactive')
     })) : [];
     this.chart = chart.map(c => ({ day: c.day, changes: c.changes }));
+  },
+
+  // Shows another week on the Stock Summary chart (the week arrows). The week changes only if the data arrived.
+  async setWeek(week) {
+    const end = new Date(); end.setDate(end.getDate() - 7 * week);
+    const { data, error } = await sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE, p_end: localIso(end) });
+    if (error) throw error;
+    this.week = week;
+    this.chart = (data || []).map(c => ({ day: c.day, changes: c.changes }));
   },
 
   item(id) { return this.items.find(i => i.id === Number(id)); },

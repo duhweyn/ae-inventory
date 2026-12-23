@@ -3,6 +3,7 @@ const layers = document.getElementById('layers');
 const phone = document.getElementById('phone');
 const PAGE_SIZE = 10;
 const TABS = ['low', 'expired', 'ok'];
+const MAX_WEEKS_BACK = 52;   // how far the week arrows on the Stock Summary go back
 
 let user = null;          // signed-in account (set by auth.js)
 let view = {};            // search text, filters and page of the current screen
@@ -341,9 +342,9 @@ function summaryScreen() {
   const shown = groups[view.tab].filter(i => picked('cats', i.category));
   const { rows, pager } = paginate(shown);
 
-  // The last 7 days, ending today. The week arrows are display only for now.
+  // The 7 days on show: ending today, or 7 days earlier for each step back with the week arrows.
   const start = date(todayIso());
-  start.setDate(start.getDate() - 6);
+  start.setDate(start.getDate() - 6 - 7 * DB.week);
   const days = [...Array(7)].map((_, n) => { const d = new Date(start); d.setDate(d.getDate() + n); return d; });
   const label = d => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
   const counts = Object.fromEntries(DB.chart.map(c => [c.day, c.changes]));
@@ -356,9 +357,9 @@ function summaryScreen() {
 
   shell('Stock Summary', `
     <div class="card week">
-      <button disabled tabindex="-1" aria-label="Previous week"><i style="color:var(--gray)">${ICONS.prev}</i></button>
+      <button data-act="week" data-step="1" aria-label="Previous week" ${DB.week >= MAX_WEEKS_BACK ? 'disabled' : ''}><i style="color:var(--gray)">${ICONS.prev}</i></button>
       <span>${label(days[0])} ${days[0].getFullYear()} - ${label(days[6])} ${days[6].getFullYear()}</span>
-      <button disabled tabindex="-1" aria-label="Next week"><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
+      <button data-act="week" data-step="-1" aria-label="Next week" ${DB.week <= 0 ? 'disabled' : ''}><i class="flip" style="color:var(--gray)">${ICONS.prev}</i></button>
     </div>
     ${dropdown('cats', ICONS.box, 'Categories', 'All Categories', DB.categories)}
     <div class="card">
@@ -848,6 +849,12 @@ const actions = {
     if (open.has(key)) open.delete(key); else open.add(key);
     view.open = [...open];
     el.closest('.drop').classList.toggle('open', open.has(key));
+  },
+  async week(el) {
+    const next = DB.week + Number(el.dataset.step);
+    if (next < 0 || next > MAX_WEEKS_BACK) return;
+    try { await DB.setWeek(next); } catch (error) { console.error(error); return alert('Could not load that week. ' + dbMessage(error)); }
+    draw();
   },
   tab(el) { view.tabFrom = view.tab; view.tab = el.dataset.tab; view.page = 1; view.swap = '.rows'; draw(); },
   page(el) { view.page += Number(el.dataset.step); view.swap = '.rows'; draw(); },

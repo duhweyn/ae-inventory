@@ -80,7 +80,8 @@ input[type=checkbox]:checked{border:0;background:var(--orange) url("data:image/s
 /* stock summary */
 .week{display:flex;align-items:center;justify-content:space-between;height:34px}
 .week button{width:34px;height:34px;display:grid;place-items:center}
-.week button:disabled{cursor:default}   /* the week selector is display only in this prototype */
+.week button:disabled{cursor:default;opacity:.35}
+.week button:not(:disabled):active{background:#0000000d}
 .week button:first-child{border-right:1px solid var(--line)}
 .week button:last-child{border-left:1px solid var(--line)}
 .tabs{position:relative;display:flex;border-bottom:1px solid var(--line)}
