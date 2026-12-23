@@ -21,7 +21,33 @@ const DB = {
   week: 0,          // 0 = the last 7 days ending today, 1 = the 7 days before that, and so on
 
   reset() {
+    this.live.stop();
     this.categories = []; this.categoryIds = {}; this.items = []; this.audit = []; this.employees = []; this.chart = []; this.week = 0;
+  },
+
+  // Live updates: Supabase Realtime tells this phone when another phone changes the business's data, and onChange
+  // (app.js refresh) fetches it. Realtime applies the same access rules as normal reads, so staff are told only about
+  // rows they may see. If the connection drops, the app still refreshes whenever it is shown again.
+  live: {
+    channel: null, connected: false,
+    start(onChange) {
+      this.stop();
+      if (!sb || typeof sb.channel !== 'function') return;
+      try {
+        const channel = sb.channel('business-data');
+        ['items', 'categories', 'stock_changes', 'profiles', 'businesses'].forEach(table =>
+          channel.on('postgres_changes', { event: '*', schema: 'public', table }, onChange));
+        channel.subscribe(status => {
+          // Changes made while the connection was down are fetched as soon as it comes back.
+          if (status === 'SUBSCRIBED') { if (this.connected) onChange(); this.connected = true; }
+        });
+        this.channel = channel;
+      } catch (error) { console.error(error); }
+    },
+    stop() {
+      if (this.channel) { try { sb.removeChannel(this.channel); } catch (error) { console.error(error); } }
+      this.channel = null; this.connected = false;
+    }
   },
 
   // The last day of the week on show, as YYYY-MM-DD (today for week 0).
@@ -38,7 +64,11 @@ const DB = {
         .order('created_at', { ascending: false }).order('id', { ascending: false }).limit(1000).then(check),
       sb.from('profiles').select('id, full_name, username, role, active, email_alerts').order('full_name').then(check),
       sb.rpc('stock_change_counts', { p_days: 7, p_time_zone: TIME_ZONE, p_end: this.weekEnd() }).then(check)
-    ]);
+    ]).catch(error => {
+      // Once the owner deactivates or removes someone, the database no longer finds their business.
+      if (/not signed in to a business/i.test(error.message || '')) throw Object.assign(new Error('This account has been deactivated. Ask the owner of the business.'), { code: 'inactive' });
+      throw error;
+    });
     // A deactivated or removed person can no longer read their business.
     if (!business) throw Object.assign(new Error('This account has been deactivated. Ask the owner of the business.'), { code: 'inactive' });
     user.business = business.name;

@@ -1175,18 +1175,34 @@ function render() {
 
 window.addEventListener('hashchange', render);
 
-// Coming back to the app (another tab, phone unlocked): fetch the latest data, so changes made on other phones show up.
+// Fetches the latest data and redraws the screen if something changed. It runs when the app is shown again (another tab,
+// phone unlocked) and, through DB.live, a moment after another phone changes something. Changes this phone made itself
+// come back the same, so they cause no redraw.
 const DATA_SCREENS = ['summary', 'items', 'item', 'categories', 'audit', 'employees'];
-document.addEventListener('visibilitychange', async () => {
-  if (document.hidden || !user || user.guest) return;
-  try { await DB.load(); } catch (error) {
-    console.error(error);
-    // The owner deactivated or removed this person while the app was open.
-    if (error.code === 'inactive') { try { await sb.auth.signOut(); } catch { } alert(error.message); go('/login'); }
-    return;
+const dataSignature = () => JSON.stringify([DB.items, DB.categories, DB.employees, DB.chart, user && user.staffCanEdit,
+  DB.audit.map(a => a.id + ':' + (a.undoneBy || ''))]);
+let refreshing = false, refreshAgain = false, refreshTimer = null;
+async function refresh() {
+  if (!user || user.guest) return;
+  if (refreshing) { refreshAgain = true; return; }
+  refreshing = true;
+  try {
+    const before = dataSignature();
+    try { await DB.load(); } catch (error) {
+      console.error(error);
+      // The owner deactivated or removed this person while the app was open.
+      if (error.code === 'inactive') { DB.live.stop(); try { await sb.auth.signOut(); } catch { } alert(error.message); go('/login'); }
+      return;
+    }
+    if (!user || dataSignature() === before) return;
+    // Redraw unless a form, drawer or selection is open, so nothing being typed is lost. The data is already up to date.
+    if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel) draw();
+  } finally {
+    refreshing = false;
+    if (refreshAgain) { refreshAgain = false; refresh(); }
   }
-  // Redraw unless a form, drawer or selection is open, so nothing being typed is lost.
-  if (DATA_SCREENS.includes(location.hash.split('/')[1]) && !layers.innerHTML && !view.sel) draw();
-});
+}
+const refreshSoon = () => { clearTimeout(refreshTimer); refreshTimer = setTimeout(refresh, 400); };   // one change can send several events
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
 
 render();

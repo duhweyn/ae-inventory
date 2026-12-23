@@ -134,6 +134,7 @@
     };
     try { await DB.load(); }   // the business's items, categories and audit trail
     catch (error) { user = null; throw error; }
+    DB.live.start(refreshSoon);   // live updates from other phones
   }
 
   /* ---------- log in ---------- */
